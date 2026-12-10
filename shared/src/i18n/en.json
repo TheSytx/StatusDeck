@@ -1,0 +1,86 @@
+{
+  "status": {
+    "operational": "All systems operational",
+    "degraded": "Partial degradation",
+    "major_outage": "Major outage",
+    "maintenance": "Scheduled maintenance in progress",
+    "no_data": "No monitoring data yet"
+  },
+  "componentStatus": {
+    "up": "Operational",
+    "degraded": "Degraded",
+    "down": "Outage",
+    "maintenance": "Maintenance",
+    "pending": "No data"
+  },
+  "header": {
+    "getUpdates": "Get Updates",
+    "subscribeEmail": "Email Updates",
+    "subscribeWebhook": "Webhook Notifications",
+    "rssFeed": "RSS / Atom Feed",
+    "jsonApi": "JSON Status API",
+    "emailPlaceholder": "you@example.com",
+    "webhookPlaceholder": "https://example.com/status-webhook",
+    "subscribeButton": "Subscribe",
+    "subscribedSuccess": "Subscribed successfully",
+    "unsubscribeInfo": "Every email includes a one-click unsubscribe link."
+  },
+  "uptime": {
+    "daysAgo90": "90 days ago",
+    "daysAgoTemplate": "{days} days ago",
+    "today": "Today",
+    "uptimeLabel": "uptime",
+    "noData": "No data",
+    "noDataForDay": "No monitoring data for this day",
+    "serviceNotStarted": "Service didn't start yet",
+    "downtimeLabel": "Downtime",
+    "noDowntime": "No incidents recorded",
+    "resolvedIn": "Resolved in",
+    "componentsCount": "components",
+    "componentSingle": "component",
+    "avgLatency": "Avg latency"
+  },
+  "incidents": {
+    "activeTitle": "Active Incidents",
+    "recentTitle": "Recent Incidents",
+    "historyTitle": "Incident History",
+    "showHistory": "Show history",
+    "showRecent": "Show recent",
+    "previous3Months": "Previous 3 months",
+    "next3Months": "Next 3 months",
+    "backToRecent": "Back to recent",
+    "noEventsInRange": "No incidents or maintenances recorded in this 3-month window.",
+    "filterAll": "All",
+    "filterIncidents": "Incidents",
+    "filterMaintenances": "Maintenances",
+    "noIncidents": "No incidents reported in the last 90 days.",
+    "noIncidentsDays": "No incidents reported in the last {days} days.",
+    "noIncidentsHistory": "No incidents recorded in this history range.",
+    "resolved": "Resolved",
+    "investigating": "Investigating",
+    "identified": "Identified",
+    "monitoring": "Monitoring",
+    "outage": "Outage",
+    "minor": "Minor",
+    "major": "Major",
+    "critical": "Critical",
+    "duration": "Duration",
+    "ongoing": "Ongoing",
+    "affectedTitle": "Affected",
+    "updatesTitle": "Incident Updates",
+    "backToStatus": "Back to status page",
+    "incidentWindow": "Incident window",
+    "autoDetected": "Automatically detected"
+  },
+  "maintenance": {
+    "activeTitle": "Active Maintenance",
+    "upcomingTitle": "Scheduled Maintenance",
+    "completedTitle": "Completed Maintenance",
+    "window": "Window",
+    "affectedServices": "Affected services"
+  },
+  "footer": {
+    "poweredBy": "Powered by StatusDeck",
+    "lastUpdated": "Last updated"
+  }
+}

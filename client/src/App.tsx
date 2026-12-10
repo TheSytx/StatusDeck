@@ -1,0 +1,147 @@
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { Toaster } from 'sonner';
+import { apiRequest } from '@/lib/api';
+import { Spinner } from '@/components/ui/spinner';
+import { AdminLayout } from '@/components/admin/AdminLayout';
+import { SetupPage } from '@/pages/auth/SetupPage';
+import { LoginPage } from '@/pages/auth/LoginPage';
+import { DashboardPage } from '@/pages/admin/DashboardPage';
+import { MonitorsPage } from '@/pages/admin/MonitorsPage';
+import { MonitorDetailPage } from '@/pages/admin/MonitorDetailPage';
+import { StatusPagesPage } from '@/pages/admin/StatusPagesPage';
+import { StatusPageDetailPage } from '@/pages/admin/StatusPageDetailPage';
+import { IncidentsPage } from '@/pages/admin/IncidentsPage';
+import { MaintenancePage } from '@/pages/admin/MaintenancePage';
+import { AnalyticsPage } from '@/pages/admin/AnalyticsPage';
+import { SubscribersPage } from '@/pages/admin/SubscribersPage';
+import { AlertChannelsPage } from '@/pages/admin/AlertChannelsPage';
+import { SettingsPage } from '@/pages/admin/SettingsPage';
+import { PublicStatusPage } from '@/pages/public/PublicStatusPage';
+import { PublicIncidentDetailPage } from '@/pages/public/PublicIncidentDetailPage';
+
+interface AuthMeResponse {
+  setupRequired: boolean;
+  user: { id: string; name: string; email: string } | null;
+}
+
+function AdminAppRoutes() {
+  const { data, isLoading } = useQuery({
+    queryKey: ['auth-me'],
+    queryFn: () => apiRequest<AuthMeResponse>('/api/auth/me'),
+    retry: false,
+  });
+
+  if (isLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#09090b]">
+        <Spinner className="h-6 w-6 text-[#05d7a0]" />
+      </div>
+    );
+  }
+
+  const setupRequired = data?.setupRequired ?? false;
+  const user = data?.user ?? null;
+
+  return (
+    <Routes>
+      <Route path="/s/:slug" element={<PublicStatusPage />} />
+      <Route path="/s/:slug/history" element={<PublicStatusPage historyMode />} />
+      <Route path="/s/:slug/history/:period" element={<PublicStatusPage historyMode />} />
+      <Route path="/s/:slug/incidents/:incidentId" element={<PublicIncidentDetailPage />} />
+
+      <Route
+        path="/setup"
+        element={setupRequired ? <SetupPage /> : <Navigate to={user ? '/' : '/login'} replace />}
+      />
+      <Route
+        path="/login"
+        element={
+          setupRequired ? (
+            <Navigate to="/setup" replace />
+          ) : user ? (
+            <Navigate to="/" replace />
+          ) : (
+            <LoginPage />
+          )
+        }
+      />
+
+      {setupRequired ? (
+        <Route path="*" element={<Navigate to="/setup" replace />} />
+      ) : !user ? (
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      ) : (
+        <Route element={<AdminLayout user={user} />}>
+          <Route path="/" element={<DashboardPage />} />
+          <Route path="/monitors" element={<MonitorsPage />} />
+          <Route path="/monitors/:id" element={<MonitorDetailPage />} />
+          <Route path="/status-pages" element={<StatusPagesPage />} />
+          <Route path="/status-pages/:id/*" element={<StatusPageDetailPage />} />
+          <Route path="/incidents" element={<IncidentsPage />} />
+          <Route path="/maintenance" element={<MaintenancePage />} />
+          <Route path="/analytics" element={<AnalyticsPage />} />
+          <Route path="/subscribers" element={<SubscribersPage />} />
+          <Route path="/alert-channels" element={<AlertChannelsPage />} />
+          <Route path="/settings/*" element={<SettingsPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      )}
+    </Routes>
+  );
+}
+
+export function App() {
+  const { data: hostData, isLoading } = useQuery({
+    queryKey: ['resolve-host'],
+    queryFn: () => apiRequest<{ customDomainSlug: string | null }>('/api/v1/public/resolve-host'),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  if (isLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#09090b]">
+        <Spinner className="h-6 w-6 text-[#05d7a0]" />
+      </div>
+    );
+  }
+
+  const customSlug = hostData?.customDomainSlug;
+
+  return (
+    <BrowserRouter>
+      {customSlug ? (
+        <Routes>
+          <Route path="/" element={<PublicStatusPage forcedSlug={customSlug} />} />
+          <Route path="/history" element={<PublicStatusPage forcedSlug={customSlug} historyMode />} />
+          <Route
+            path="/history/:period"
+            element={<PublicStatusPage forcedSlug={customSlug} historyMode />}
+          />
+          <Route
+            path="/incidents/:incidentId"
+            element={<PublicIncidentDetailPage forcedSlug={customSlug} />}
+          />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      ) : (
+        <AdminAppRoutes />
+      )}
+
+      <Toaster
+        position="bottom-right"
+        theme="dark"
+        expand={false}
+        visibleToasts={4}
+        toastOptions={{
+          style: {
+            background: '#111113',
+            border: '1px solid #222226',
+            color: '#f4f4f5',
+          },
+        }}
+      />
+    </BrowserRouter>
+  );
+}

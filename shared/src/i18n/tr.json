@@ -1,0 +1,86 @@
+{
+  "status": {
+    "operational": "Tüm servisler düzgün çalışıyor",
+    "degraded": "Kısmi performans düşüşü",
+    "major_outage": "Ciddi servis kesintisi",
+    "maintenance": "Planlı bakım çalışması sürüyor",
+    "no_data": "Henüz izleme verisi yok"
+  },
+  "componentStatus": {
+    "up": "Çalışıyor",
+    "degraded": "Yavaşladı",
+    "down": "Kesinti",
+    "maintenance": "Bakımda",
+    "pending": "Veri yok"
+  },
+  "header": {
+    "getUpdates": "Güncellemeleri Al",
+    "subscribeEmail": "E-posta Bildirimleri",
+    "subscribeWebhook": "Webhook Bildirimleri",
+    "rssFeed": "RSS / Atom Akışı",
+    "jsonApi": "JSON Durum API'si",
+    "emailPlaceholder": "ornek@example.com",
+    "webhookPlaceholder": "https://ornek.com/status-webhook",
+    "subscribeButton": "Abone Ol",
+    "subscribedSuccess": "Abonelik başarıyla oluşturuldu",
+    "unsubscribeInfo": "Her e-posta tek tıkla abonelik iptali bağlantısı içerir."
+  },
+  "uptime": {
+    "daysAgo90": "90 gün önce",
+    "daysAgoTemplate": "{days} gün önce",
+    "today": "Bugün",
+    "uptimeLabel": "çalışma süresi",
+    "noData": "Veri yok",
+    "noDataForDay": "Bu gün için izleme verisi yok",
+    "serviceNotStarted": "Servis henüz başlamamıştı",
+    "downtimeLabel": "Kesinti",
+    "noDowntime": "Kesinti yaşanmadı",
+    "resolvedIn": "Çözülme süresi",
+    "componentsCount": "bileşen",
+    "componentSingle": "bileşen",
+    "avgLatency": "Ort. gecikme"
+  },
+  "incidents": {
+    "activeTitle": "Aktif Olaylar",
+    "recentTitle": "Yakın Zamandaki Olaylar",
+    "historyTitle": "Olay Geçmişi",
+    "showHistory": "Geçmişi göster",
+    "showRecent": "Yakın zamandakileri göster",
+    "previous3Months": "Önceki 3 ay",
+    "next3Months": "Sonraki 3 ay",
+    "backToRecent": "Yakın zamana dön",
+    "noEventsInRange": "Bu 3 aylık aralıkta kayıtlı olay veya bakım bulunmuyor.",
+    "filterAll": "Tümü",
+    "filterIncidents": "Olaylar",
+    "filterMaintenances": "Bakımlar",
+    "noIncidents": "Son 90 günde bildirilen bir olay bulunmuyor.",
+    "noIncidentsDays": "Son {days} günde bildirilen bir olay bulunmuyor.",
+    "noIncidentsHistory": "Bu geçmiş aralığında kayıtlı bir olay bulunmuyor.",
+    "resolved": "Çözüldü",
+    "investigating": "İnceleniyor",
+    "identified": "Tespit Edildi",
+    "monitoring": "İzleniyor",
+    "outage": "Kesinti",
+    "minor": "Düşük",
+    "major": "Yüksek",
+    "critical": "Kritik",
+    "duration": "Süre",
+    "ongoing": "Devam ediyor",
+    "affectedTitle": "Etkilenenler",
+    "updatesTitle": "Olay Güncellemeleri",
+    "backToStatus": "Durum sayfasına dön",
+    "incidentWindow": "Olay penceresi",
+    "autoDetected": "Otomatik algılandı"
+  },
+  "maintenance": {
+    "activeTitle": "Devam Eden Bakım",
+    "upcomingTitle": "Planlı Bakım",
+    "completedTitle": "Tamamlanan Bakım",
+    "window": "Zaman aralığı",
+    "affectedServices": "Etkilenen servisler"
+  },
+  "footer": {
+    "poweredBy": "StatusDeck altyapısı",
+    "lastUpdated": "Son güncelleme"
+  }
+}

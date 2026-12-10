@@ -1,0 +1,116 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    border-color: #222226;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  html.no-theme-transition *,
+  html.no-theme-transition *::before,
+  html.no-theme-transition *::after {
+    transition: none !important;
+  }
+
+  html,
+  body {
+    background-color: #09090b;
+    color: #f4f4f5;
+    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  }
+
+  /* Firefox fallback (browsers without ::-webkit-scrollbar) */
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: #3f3f46 #111113;
+    }
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #111113;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #3f3f46;
+    border-radius: 3px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #52525b;
+  }
+}
+
+/* Override Radix Select viewport's inline scrollbar hiding so long lists show a clear 6px dark scrollbar */
+@supports not selector(::-webkit-scrollbar) {
+  [data-radix-select-viewport] {
+    scrollbar-width: thin !important;
+    scrollbar-color: #3f3f46 #111113 !important;
+  }
+}
+
+@supports selector(::-webkit-scrollbar) {
+  [data-radix-select-viewport] {
+    scrollbar-width: auto !important;
+  }
+}
+
+[data-radix-select-viewport]::-webkit-scrollbar {
+  display: block !important;
+  width: 6px !important;
+  height: 6px !important;
+}
+
+[data-radix-select-viewport]::-webkit-scrollbar-track {
+  background: #111113 !important;
+}
+
+[data-radix-select-viewport]::-webkit-scrollbar-thumb {
+  background: #3f3f46 !important;
+  border-radius: 3px !important;
+}
+
+[data-radix-select-viewport]::-webkit-scrollbar-thumb:hover {
+  background: #52525b !important;
+}
+
+@layer utilities {
+  .focus-emerald {
+    @apply focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#05d7a0] focus-visible:border-[#10b981];
+  }
+
+  .dark-scrollbar::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .dark-scrollbar::-webkit-scrollbar-track {
+    background: #111113;
+  }
+
+  .dark-scrollbar::-webkit-scrollbar-thumb {
+    background: #3f3f46;
+    border-radius: 3px;
+  }
+
+  .dark-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: #52525b;
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    .dark-scrollbar {
+      scrollbar-width: thin;
+      scrollbar-color: #3f3f46 #111113;
+    }
+  }
+}

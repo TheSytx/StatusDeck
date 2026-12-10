@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+shared/dist/
+server/dist/
+client/dist/
+*.tsbuildinfo
+
+# Local data & secrets
+data/
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+.secret
+
+# Logs & OS files
+npm-debug.log*
+*.log
+.DS_Store
+Thumbs.db
+
+# Local AI memory bank
+memory-bank/

@@ -1,0 +1,25 @@
+# StatusDeck Zero-Config Auto-TLS Sidecar (Caddy On-Demand TLS)
+# Activate with: docker compose --profile tls up -d
+#
+# Caddy asks StatusDeck (/api/internal/domain-check) before issuing a Let's Encrypt
+# certificate for any incoming hostname, so every custom domain added to any Status Page
+# gets automatic HTTPS with zero reverse proxy configuration.
+
+{
+	on_demand_tls {
+		ask http://statusdeck:3000/api/internal/domain-check
+	}
+}
+
+https:// {
+	tls {
+		on_demand
+	}
+
+	reverse_proxy statusdeck:3000 {
+		header_up Host {host}
+		header_up X-Forwarded-Host {host}
+		header_up X-Forwarded-Proto {scheme}
+		flush_interval -1
+	}
+}
