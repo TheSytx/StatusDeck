@@ -74,6 +74,8 @@ export const monitorConfigSchema = z.object({
   topic: z.string().trim().max(500).optional().nullable().or(z.literal('')),
   successMessage: z.string().trim().max(500).optional().nullable().or(z.literal('')),
   serviceName: z.string().trim().max(255).optional().nullable().or(z.literal('')),
+  agentId: z.string().trim().max(128).optional().nullable().or(z.literal('')),
+  agentName: z.string().trim().max(128).optional().nullable().or(z.literal('')),
 });
 
 export const createMonitorSchema = z.object({
@@ -304,4 +306,54 @@ export const incomingWebhookPayloadSchema = z.object({
   status: z.enum(['up', 'degraded', 'down']),
   message: z.string().trim().max(1000).optional(),
   responseTimeMs: z.coerce.number().int().min(0).max(600000).optional(),
+});
+
+export const createAgentSchema = z.object({
+  name: z.string().trim().min(1, 'Agent name is required').max(120),
+  heartbeatIntervalSeconds: z.coerce.number().int().min(5).max(300).optional().default(15),
+});
+
+export const updateAgentSchema = createAgentSchema.partial();
+
+export const agentHeartbeatSchema = z.object({
+  agentVersion: z.string().trim().max(32).optional(),
+  hostname: z.string().trim().max(255).optional(),
+  os: z.string().trim().max(64).optional(),
+  arch: z.string().trim().max(64).optional(),
+  intervalSeconds: z.coerce.number().int().min(5).max(300).optional(),
+  dockerAvailable: z.boolean().optional().default(false),
+  systemdAvailable: z.boolean().optional().default(false),
+  docker: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(255),
+        id: z.string().max(128).optional().default(''),
+        image: z.string().max(512).optional().default(''),
+        state: z.string().max(64).optional().default('unknown'),
+        health: z.string().max(64).optional(),
+        statusText: z.string().max(255).optional().default(''),
+      }),
+    )
+    .max(500)
+    .optional()
+    .default([]),
+  systemd: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(255),
+        activeState: z.string().max(64).optional().default('unknown'),
+        subState: z.string().max(64).optional().default('unknown'),
+        description: z.string().max(512).optional().default(''),
+      }),
+    )
+    .max(1000)
+    .optional()
+    .default([]),
+});
+
+export const watchAgentServiceSchema = z.object({
+  kind: z.enum(['docker', 'systemd']),
+  serviceName: z.string().trim().min(1).max(255),
+  name: z.string().trim().min(1).max(120).optional(),
+  autoIncident: z.boolean().optional().default(true),
 });

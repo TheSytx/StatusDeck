@@ -91,6 +91,8 @@ export interface MonitorConfigInput {
   topic?: string | null;
   successMessage?: string | null;
   serviceName?: string | null;
+  agentId?: string | null;
+  agentName?: string | null;
 }
 
 export interface MonitorConfigPublic {
@@ -105,6 +107,8 @@ export interface MonitorConfigPublic {
   topic?: string | null;
   successMessage?: string | null;
   serviceName?: string | null;
+  agentId?: string | null;
+  agentName?: string | null;
   hasPassword?: boolean;
   hasConnectionString?: boolean;
 }
@@ -259,7 +263,9 @@ export interface SSEEventPayload {
     | 'monitor.status'
     | 'incident.created'
     | 'incident.updated'
-    | 'maintenance.updated';
+    | 'maintenance.updated'
+    | 'agent.heartbeat'
+    | 'agent.status';
   timestamp: number;
   data: Record<string, unknown>;
 }
@@ -334,4 +340,64 @@ export interface DomainConfigSummary {
   adminHostname: string | null;
   cloudflareConfigured: boolean;
   cfAutoDns: boolean;
+}
+
+export type AgentStatus = 'pending' | 'online' | 'offline';
+export type AgentServiceKind = 'docker' | 'systemd';
+
+export interface DiscoveredDockerContainer {
+  name: string;
+  id: string;
+  image: string;
+  state: string;
+  health?: string;
+  statusText: string;
+}
+
+export interface DiscoveredSystemdService {
+  name: string;
+  activeState: string;
+  subState: string;
+  description: string;
+}
+
+export interface AgentDiscoveredServices {
+  docker: DiscoveredDockerContainer[];
+  systemd: DiscoveredSystemdService[];
+}
+
+export interface AgentWatchedMonitor {
+  monitorId: string;
+  name: string;
+  kind: AgentServiceKind;
+  serviceName: string;
+  status: MonitorStatus;
+  paused: boolean;
+  lastError: string | null;
+}
+
+export interface AgentSummary {
+  id: string;
+  name: string;
+  hostname: string | null;
+  os: string | null;
+  arch: string | null;
+  agentVersion: string | null;
+  status: AgentStatus;
+  heartbeatIntervalSeconds: number;
+  dockerAvailable: boolean;
+  systemdAvailable: boolean;
+  dockerCount: number;
+  systemdCount: number;
+  watchedCount: number;
+  lastSeenAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AgentDetail extends AgentSummary {
+  token: string;
+  serverUrl: string;
+  discovered: AgentDiscoveredServices;
+  watched: AgentWatchedMonitor[];
 }

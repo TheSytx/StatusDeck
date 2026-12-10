@@ -51,6 +51,15 @@ function resolveBreadcrumb(pathname: string): CrumbMeta {
       segments: [{ label: 'Monitors', to: '/monitors' }, { label: 'Monitor Details' }],
     };
   }
+  if (pathname === '/agents') {
+    return { section: 'Workspace', segments: [{ label: 'Agents' }] };
+  }
+  if (pathname.startsWith('/agents/')) {
+    return {
+      section: 'Workspace',
+      segments: [{ label: 'Agents', to: '/agents' }, { label: 'Agent Details' }],
+    };
+  }
   if (pathname === '/status-pages') {
     return { section: 'Workspace', segments: [{ label: 'Status Pages' }] };
   }

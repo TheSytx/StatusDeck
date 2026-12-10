@@ -43,6 +43,8 @@ function toPublicMonitorConfig(configEncrypted: string | null): MonitorConfigPub
     topic: raw.topic ?? null,
     successMessage: raw.successMessage ?? null,
     serviceName: raw.serviceName ?? null,
+    agentId: raw.agentId ?? null,
+    agentName: raw.agentName ?? null,
     hasPassword: Boolean(raw.password),
     hasConnectionString: Boolean(raw.connectionString),
   };
@@ -72,6 +74,8 @@ function sanitizeMonitorConfig(
     'topic',
     'successMessage',
     'serviceName',
+    'agentId',
+    'agentName',
   ];
 
   for (const key of fields) {

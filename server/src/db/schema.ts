@@ -327,3 +327,22 @@ export const settings = sqliteTable('settings', {
   encrypted: integer('encrypted', { mode: 'boolean' }).notNull().default(false),
   updatedAt: integer('updated_at').notNull(),
 });
+
+export const agents = sqliteTable('agents', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  tokenEncrypted: text('token_encrypted').notNull(),
+  hostname: text('hostname'),
+  os: text('os'),
+  arch: text('arch'),
+  agentVersion: text('agent_version'),
+  status: text('status').notNull().default('pending'),
+  heartbeatIntervalSeconds: integer('heartbeat_interval_seconds').notNull().default(15),
+  dockerAvailable: integer('docker_available', { mode: 'boolean' }).notNull().default(false),
+  systemdAvailable: integer('systemd_available', { mode: 'boolean' }).notNull().default(false),
+  discoveredJson: text('discovered_json').notNull().default('{"docker":[],"systemd":[]}'),
+  lastSeenAt: integer('last_seen_at'),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});

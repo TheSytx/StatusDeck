@@ -43,6 +43,12 @@ export function useAdminSSE(enabled: boolean): { connected: boolean } {
             void queryClient.invalidateQueries({ queryKey: ['incidents'] });
           } else if (parsed.type === 'maintenance.updated') {
             void queryClient.invalidateQueries({ queryKey: ['maintenances'] });
+          } else if (parsed.type === 'agent.heartbeat' || parsed.type === 'agent.status') {
+            void queryClient.invalidateQueries({ queryKey: ['agents'] });
+            const agentId = parsed.data?.agentId;
+            if (typeof agentId === 'string') {
+              void queryClient.invalidateQueries({ queryKey: ['agent', agentId] });
+            }
           }
         } catch {
           // ignore malformed SSE frames

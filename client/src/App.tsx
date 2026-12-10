@@ -9,6 +9,8 @@ import { LoginPage } from '@/pages/auth/LoginPage';
 import { DashboardPage } from '@/pages/admin/DashboardPage';
 import { MonitorsPage } from '@/pages/admin/MonitorsPage';
 import { MonitorDetailPage } from '@/pages/admin/MonitorDetailPage';
+import { AgentsPage } from '@/pages/admin/AgentsPage';
+import { AgentDetailPage } from '@/pages/admin/AgentDetailPage';
 import { StatusPagesPage } from '@/pages/admin/StatusPagesPage';
 import { StatusPageDetailPage } from '@/pages/admin/StatusPageDetailPage';
 import { IncidentsPage } from '@/pages/admin/IncidentsPage';
@@ -76,6 +78,8 @@ function AdminAppRoutes() {
           <Route path="/" element={<DashboardPage />} />
           <Route path="/monitors" element={<MonitorsPage />} />
           <Route path="/monitors/:id" element={<MonitorDetailPage />} />
+          <Route path="/agents" element={<AgentsPage />} />
+          <Route path="/agents/:id" element={<AgentDetailPage />} />
           <Route path="/status-pages" element={<StatusPagesPage />} />
           <Route path="/status-pages/:id/*" element={<StatusPageDetailPage />} />
           <Route path="/incidents" element={<IncidentsPage />} />

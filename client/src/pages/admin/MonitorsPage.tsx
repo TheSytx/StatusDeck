@@ -147,6 +147,8 @@ export function MonitorsPage() {
                 <SelectItem value="grpc">gRPC Health</SelectItem>
                 <SelectItem value="push">Push Heartbeat</SelectItem>
                 <SelectItem value="webhook">Incoming Webhook</SelectItem>
+                <SelectItem value="agent_docker">Agent Docker</SelectItem>
+                <SelectItem value="agent_systemd">Agent systemd</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -224,13 +226,17 @@ export function MonitorsPage() {
                       </Link>
                       <div className="max-w-xs truncate font-mono text-xs text-zinc-500">
                         {m.url ||
-                          (m.type === 'docker'
-                            ? `docker://${m.config?.containerName || m.host || 'container'}`
-                            : m.host
-                              ? `${m.host}${m.port ? `:${m.port}` : ''}`
-                              : m.config?.hasConnectionString
-                                ? 'Encrypted connection string'
-                                : 'Passive endpoint')}
+                          (m.type === 'agent_docker'
+                            ? `agent://${m.config?.agentName || m.host || 'agent'}/docker/${m.config?.serviceName || m.config?.containerName || m.name}`
+                            : m.type === 'agent_systemd'
+                              ? `agent://${m.config?.agentName || m.host || 'agent'}/systemd/${m.config?.serviceName || m.name}`
+                              : m.type === 'docker'
+                                ? `docker://${m.config?.containerName || m.host || 'container'}`
+                                : m.host
+                                  ? `${m.host}${m.port ? `:${m.port}` : ''}`
+                                  : m.config?.hasConnectionString
+                                    ? 'Encrypted connection string'
+                                    : 'Passive endpoint')}
                       </div>
                     </td>
                     <td className="px-4 py-3">

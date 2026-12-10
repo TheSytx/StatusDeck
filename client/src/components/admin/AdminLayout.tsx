@@ -12,6 +12,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Search,
+  Server,
   Settings,
   Users,
   Wrench,
@@ -50,6 +51,7 @@ export interface AdminOutletContext {
 const WORKSPACE_NAV = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/monitors', label: 'Monitors', icon: Activity },
+  { to: '/agents', label: 'Agents', icon: Server },
   { to: '/status-pages', label: 'Status Pages', icon: Globe },
   { to: '/incidents', label: 'Incidents', icon: AlertTriangle },
   { to: '/maintenance', label: 'Maintenance', icon: Wrench },

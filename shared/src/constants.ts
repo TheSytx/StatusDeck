@@ -16,6 +16,8 @@ export const MONITOR_TYPES = [
   'grpc',
   'push',
   'webhook',
+  'agent_docker',
+  'agent_systemd',
 ] as const;
 
 export const ACTIVE_MONITOR_TYPES = [

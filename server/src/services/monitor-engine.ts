@@ -1,11 +1,18 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import tls from 'node:tls';
-import { and, eq, gte, lt, lte, ne } from 'drizzle-orm';
-import { ACTIVE_MONITOR_TYPES, type MonitorStatus } from '@statusdeck/shared';
+import { and, eq, gte, inArray, lt, lte, ne } from 'drizzle-orm';
+import {
+  ACTIVE_MONITOR_TYPES,
+  type AgentDiscoveredServices,
+  type DiscoveredDockerContainer,
+  type DiscoveredSystemdService,
+  type MonitorStatus,
+} from '@statusdeck/shared';
 import { config } from '../config.js';
 import { db, sqlite } from '../db/index.js';
 import {
+  agents,
   maintenanceMonitors,
   maintenances,
   monitorChecks,
@@ -636,9 +643,10 @@ class MonitorEngine {
       }
     }
 
-    // Watchdog for Push (Heartbeat) monitors every 15s
+    // Watchdog for Push (Heartbeat) monitors and Remote Agents every 15s
     this.pushWatchdogTimer = setInterval(() => {
       void this.checkPushHeartbeats();
+      void this.checkOfflineAgents();
     }, 15_000);
     this.pushWatchdogTimer.unref();
 
@@ -1088,6 +1096,235 @@ class MonitorEngine {
     }
 
     return true;
+  }
+
+  evaluateAgentDockerStatus(
+    agentName: string,
+    serviceName: string,
+    containers: DiscoveredDockerContainer[],
+  ): { status: 'up' | 'degraded' | 'down'; error: string | null } {
+    const match = containers.find((c) => c.name === serviceName || c.id === serviceName);
+    if (!match) {
+      return { status: 'down', error: `Container "${serviceName}" not found on agent ${agentName}` };
+    }
+    const st = (match.state || '').toLowerCase();
+    if (st === 'running') {
+      if ((match.health || '').toLowerCase() === 'unhealthy') {
+        return {
+          status: 'degraded',
+          error: `Container "${serviceName}" is unhealthy${match.statusText ? ` (${match.statusText})` : ''}`,
+        };
+      }
+      return { status: 'up', error: null };
+    }
+    if (st === 'restarting') {
+      return { status: 'degraded', error: `Container "${serviceName}" is restarting` };
+    }
+    return {
+      status: 'down',
+      error: `Container "${serviceName}" is ${st || 'stopped'}${match.statusText ? ` (${match.statusText})` : ''}`,
+    };
+  }
+
+  evaluateAgentSystemdStatus(
+    agentName: string,
+    serviceName: string,
+    services: DiscoveredSystemdService[],
+  ): { status: 'up' | 'degraded' | 'down'; error: string | null } {
+    const normalized = serviceName.endsWith('.service') ? serviceName : `${serviceName}.service`;
+    const match = services.find((s) => s.name === serviceName || s.name === normalized);
+    if (!match) {
+      return { status: 'down', error: `Service "${serviceName}" not found on agent ${agentName}` };
+    }
+    const active = (match.activeState || '').toLowerCase();
+    const sub = (match.subState || '').toLowerCase();
+    if (active === 'active') {
+      return { status: 'up', error: null };
+    }
+    if (active === 'reloading' || active === 'activating') {
+      return { status: 'degraded', error: `Service "${serviceName}" is ${active} (${sub || 'starting'})` };
+    }
+    return {
+      status: 'down',
+      error: `Service "${serviceName}" is ${active || 'inactive'}${sub ? ` (${sub})` : ''}`,
+    };
+  }
+
+  async applyAgentMonitorEvaluation(
+    monitor: typeof monitors.$inferSelect,
+    evalStatus: 'up' | 'degraded' | 'down',
+    errorMsg: string | null,
+    downtimeDeltaSeconds: number,
+    now: number,
+  ): Promise<void> {
+    const previousStatus = monitor.status as MonitorStatus;
+    const inMaintenance = await isMonitorInSuppressedMaintenance(monitor.id, now);
+    const nextStatus: MonitorStatus = inMaintenance ? 'maintenance' : evalStatus;
+
+    recordCheckAndRollupAtomic({
+      monitorId: monitor.id,
+      status: nextStatus === 'maintenance' ? 'maintenance' : evalStatus,
+      statusCode: null,
+      responseTimeMs: null,
+      errorMessage: nextStatus === 'up' ? null : errorMsg,
+      tlsDaysRemaining: null,
+      downtimeDeltaSeconds: nextStatus === 'down' ? downtimeDeltaSeconds : 0,
+      checkedAt: now,
+    });
+
+    await db
+      .update(monitors)
+      .set({
+        status: nextStatus,
+        lastCheckedAt: now,
+        lastPushAt: now,
+        lastError: nextStatus === 'up' ? null : errorMsg,
+        consecutiveFailures: nextStatus === 'down' ? monitor.consecutiveFailures + 1 : 0,
+        consecutiveSuccesses: nextStatus === 'up' ? 2 : 0,
+        statusChangedAt: previousStatus !== nextStatus ? now : monitor.statusChangedAt,
+        updatedAt: now,
+      })
+      .where(eq(monitors.id, monitor.id));
+
+    sseHub.broadcast('monitor.checked', {
+      monitorId: monitor.id,
+      status: nextStatus,
+      responseTimeMs: null,
+      checkedAt: now,
+    });
+
+    if (!inMaintenance && previousStatus !== nextStatus) {
+      sseHub.broadcast('monitor.status', {
+        monitorId: monitor.id,
+        name: monitor.name,
+        previousStatus,
+        status: nextStatus,
+        error: errorMsg,
+      });
+
+      if (nextStatus === 'down') {
+        void sendMonitorAlert(monitor.id, {
+          event: 'monitor.down',
+          title: `${monitor.name} is DOWN`,
+          message: errorMsg || `${monitor.name} reported down by agent.`,
+          severity: 'critical',
+          monitorName: monitor.name,
+          error: errorMsg,
+          timestamp: now,
+        });
+        if (monitor.autoIncident) {
+          void handleAutoIncidentOpen(monitor.id, monitor.name, errorMsg);
+        }
+      } else if (previousStatus === 'down' && (nextStatus === 'up' || nextStatus === 'degraded')) {
+        void sendMonitorAlert(monitor.id, {
+          event: 'monitor.up',
+          title: `${monitor.name} is UP`,
+          message: `${monitor.name} recovered and is healthy again.`,
+          severity: 'ok',
+          monitorName: monitor.name,
+          timestamp: now,
+        });
+        if (monitor.autoIncident) {
+          void handleAutoIncidentResolve(monitor.id, monitor.name);
+        }
+      } else if (nextStatus === 'degraded' && previousStatus !== 'degraded') {
+        void sendMonitorAlert(monitor.id, {
+          event: 'monitor.degraded',
+          title: `${monitor.name} is DEGRADED`,
+          message: errorMsg || `${monitor.name} is degraded.`,
+          severity: 'warning',
+          monitorName: monitor.name,
+          error: errorMsg,
+          timestamp: now,
+        });
+      }
+    }
+  }
+
+  async handleAgentHeartbeatReport(
+    agentId: string,
+    agentName: string,
+    discovered: AgentDiscoveredServices,
+    intervalSeconds: number,
+  ): Promise<void> {
+    const linked = await db
+      .select()
+      .from(monitors)
+      .where(
+        and(
+          eq(monitors.host, agentId),
+          eq(monitors.paused, false),
+          inArray(monitors.type, ['agent_docker', 'agent_systemd']),
+        ),
+      );
+
+    if (linked.length === 0) return;
+
+    const now = Date.now();
+    for (const monitor of linked) {
+      const cfg = decryptJson<{ serviceName?: string; containerName?: string }>(
+        monitor.configEncrypted,
+        {},
+      );
+      const targetName = (cfg.serviceName || cfg.containerName || monitor.name).trim();
+      const elapsedSec = monitor.lastCheckedAt
+        ? Math.min(3600, Math.max(1, Math.round((now - monitor.lastCheckedAt) / 1000)))
+        : Math.max(5, intervalSeconds);
+
+      const evaluated =
+        monitor.type === 'agent_docker'
+          ? this.evaluateAgentDockerStatus(agentName, targetName, discovered.docker)
+          : this.evaluateAgentSystemdStatus(agentName, targetName, discovered.systemd);
+
+      await this.applyAgentMonitorEvaluation(
+        monitor,
+        evaluated.status,
+        evaluated.error,
+        elapsedSec,
+        now,
+      );
+    }
+  }
+
+  private async checkOfflineAgents(): Promise<void> {
+    const onlineAgents = await db
+      .select()
+      .from(agents)
+      .where(eq(agents.status, 'online'));
+
+    const now = Date.now();
+    for (const agent of onlineAgents) {
+      if (!agent.lastSeenAt) continue;
+      const timeoutMs = Math.max(45, (agent.heartbeatIntervalSeconds || 15) * 3) * 1000;
+      if (now - agent.lastSeenAt <= timeoutMs) continue;
+
+      await db
+        .update(agents)
+        .set({ status: 'offline', updatedAt: now })
+        .where(eq(agents.id, agent.id));
+
+      sseHub.broadcast('agent.status', {
+        agentId: agent.id,
+        name: agent.name,
+        status: 'offline',
+      });
+
+      const linked = await db
+        .select()
+        .from(monitors)
+        .where(
+          and(
+            eq(monitors.host, agent.id),
+            eq(monitors.paused, false),
+            inArray(monitors.type, ['agent_docker', 'agent_systemd']),
+          ),
+        );
+
+      const errMsg = `Agent "${agent.name}" is offline (no heartbeat for ${Math.round((now - agent.lastSeenAt) / 1000)}s)`;
+      for (const monitor of linked) {
+        await this.applyAgentMonitorEvaluation(monitor, 'down', errMsg, 15, now);
+      }
+    }
   }
 
   private async checkPushHeartbeats(): Promise<void> {

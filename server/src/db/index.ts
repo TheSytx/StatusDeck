@@ -247,6 +247,25 @@ export function bootstrapDatabase(): void {
       encrypted INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS agents (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      token_encrypted TEXT NOT NULL,
+      hostname TEXT,
+      os TEXT,
+      arch TEXT,
+      agent_version TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      heartbeat_interval_seconds INTEGER NOT NULL DEFAULT 15,
+      docker_available INTEGER NOT NULL DEFAULT 0,
+      systemd_available INTEGER NOT NULL DEFAULT 0,
+      discovered_json TEXT NOT NULL DEFAULT '{"docker":[],"systemd":[]}',
+      last_seen_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
   `);
 
   // Safe additive migrations for existing SQLite databases
