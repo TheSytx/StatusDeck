@@ -27,6 +27,7 @@ import { sseHub } from '../lib/sse.js';
 import { requireAuth } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { monitorEngine } from '../services/monitor-engine.js';
+import { sendGlobalAlert } from '../services/notification-service.js';
 
 export const agentsRouter = Router();
 
@@ -143,7 +144,16 @@ agentsRouter.post('/heartbeat', validateBody(agentHeartbeatSchema), async (req, 
     })
     .where(eq(agents.id, agent.id));
 
-  await monitorEngine.handleAgentHeartbeatReport(agent.id, agent.name, discovered, effectiveInterval);
+  const wasOffline = previousStatus === 'offline';
+
+  // Suppress per-service recovery storm on reconnect; emit one single agent recovery alert instead
+  await monitorEngine.handleAgentHeartbeatReport(
+    agent.id,
+    agent.name,
+    discovered,
+    effectiveInterval,
+    wasOffline ? { suppressAlerts: true } : undefined,
+  );
 
   if (previousStatus !== 'online') {
     sseHub.broadcast('agent.status', {
@@ -151,6 +161,18 @@ agentsRouter.post('/heartbeat', validateBody(agentHeartbeatSchema), async (req, 
       name: agent.name,
       status: 'online',
     });
+
+    if (wasOffline) {
+      void sendGlobalAlert({
+        event: 'monitor.up',
+        title: `Agent "${agent.name}" is back ONLINE`,
+        message: `Heartbeat resumed from agent "${agent.name}" (${body.hostname || agent.hostname || agent.id}). Normal per-service alerting has resumed.`,
+        severity: 'ok',
+        monitorName: `Agent: ${agent.name}`,
+        target: body.hostname || agent.hostname || agent.id,
+        timestamp: now,
+      });
+    }
   }
 
   sseHub.broadcast('agent.heartbeat', {

@@ -267,9 +267,10 @@ export function StatusPagesPage() {
                     variant="ghost"
                     size="icon-sm"
                     aria-label="Delete status page"
+                    className="text-zinc-500 hover:text-[#ef4444]"
                     onClick={() => setDeleteTarget(p)}
                   >
-                    <Trash2 className="h-4 w-4 text-zinc-500 hover:text-[#ef4444]" />
+                    <Trash2 className="h-4 w-4" />
                   </Button>
                 </div>
               </div>

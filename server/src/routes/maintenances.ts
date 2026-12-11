@@ -1,6 +1,10 @@
 import { Router } from 'express';
-import { desc, eq } from 'drizzle-orm';
-import { createMaintenanceSchema, updateMaintenanceSchema } from '@statusdeck/shared';
+import { desc, eq, inArray } from 'drizzle-orm';
+import {
+  bulkMaintenanceActionSchema,
+  createMaintenanceSchema,
+  updateMaintenanceSchema,
+} from '@statusdeck/shared';
 import { db } from '../db/index.js';
 import {
   maintenanceMonitors,
@@ -105,6 +109,84 @@ maintenancesRouter.post('/', validateBody(createMaintenanceSchema), async (req, 
   }
 
   res.status(201).json({ id });
+});
+
+maintenancesRouter.post('/bulk', validateBody(bulkMaintenanceActionSchema), async (req, res) => {
+  const { ids, action, payload } = req.body as {
+    ids: string[];
+    action: 'complete' | 'update' | 'delete';
+    payload?: {
+      status?: 'scheduled' | 'in_progress' | 'completed';
+      suppressAlerts?: boolean;
+    };
+  };
+
+  const uniqueIds = Array.from(new Set(ids));
+  const targetRows = await db
+    .select()
+    .from(maintenances)
+    .where(inArray(maintenances.id, uniqueIds));
+
+  if (targetRows.length === 0) {
+    res.status(404).json({ error: 'No matching maintenance windows found' });
+    return;
+  }
+
+  const targetIds = targetRows.map((m) => m.id);
+  const now = Date.now();
+
+  if (action === 'complete') {
+    const incomplete = targetRows.filter((m) => m.status !== 'completed');
+    const skipped = targetRows.length - incomplete.length;
+    if (incomplete.length > 0) {
+      await db
+        .update(maintenances)
+        .set({ status: 'completed', updatedAt: now })
+        .where(inArray(maintenances.id, incomplete.map((m) => m.id)));
+    }
+    sseHub.broadcast('maintenance.updated', {
+      bulk: true,
+      action: 'complete',
+      ids: incomplete.map((m) => m.id),
+    });
+    res.json({ ok: true, action, affected: incomplete.length, skipped });
+    return;
+  }
+
+  if (action === 'update') {
+    const hasStatus = payload?.status !== undefined;
+    const hasSuppress = payload?.suppressAlerts !== undefined;
+    if (!hasStatus && !hasSuppress) {
+      res.status(400).json({ error: 'Provide at least one field to update' });
+      return;
+    }
+
+    await db
+      .update(maintenances)
+      .set({
+        ...(hasStatus ? { status: payload!.status } : {}),
+        ...(hasSuppress ? { suppressAlerts: payload!.suppressAlerts } : {}),
+        updatedAt: now,
+      })
+      .where(inArray(maintenances.id, targetIds));
+
+    sseHub.broadcast('maintenance.updated', {
+      bulk: true,
+      action: 'update',
+      ids: targetIds,
+    });
+    res.json({ ok: true, action, affected: targetIds.length, skipped: 0 });
+    return;
+  }
+
+  // action === 'delete'
+  await db.delete(maintenances).where(inArray(maintenances.id, targetIds));
+  sseHub.broadcast('maintenance.updated', {
+    bulk: true,
+    action: 'delete',
+    ids: targetIds,
+  });
+  res.json({ ok: true, action, affected: targetIds.length, skipped: 0 });
 });
 
 maintenancesRouter.patch('/:id', validateBody(updateMaintenanceSchema), async (req, res) => {

@@ -12,7 +12,7 @@ import {
   updateStatusPageSchema,
   type UpdateChannelType,
 } from '@statusdeck/shared';
-import { db } from '../db/index.js';
+import { db, sqlite } from '../db/index.js';
 import {
   componentGroups,
   statusPageComponents,
@@ -20,6 +20,7 @@ import {
   subscribers,
 } from '../db/schema.js';
 import { generateId } from '../lib/crypto.js';
+import { sseHub } from '../lib/sse.js';
 import { requireAuth } from '../middleware/auth.js';
 import { invalidateCustomDomainCache } from '../middleware/custom-domain.js';
 import { validateBody } from '../middleware/validate.js';
@@ -120,6 +121,8 @@ statusPagesRouter.post('/', validateBody(createStatusPageSchema), async (req, re
       allowThemeToggle: input.allowThemeToggle ?? true,
       uptimeDays: input.uptimeDays ?? 90,
       uptimeDecimals: input.uptimeDecimals ?? 2,
+      uptimeDataSource:
+        input.uptimeDataSource === 'incidents_only' ? 'incidents_only' : 'monitor_checks',
       recentNoticesDays: input.recentNoticesDays ?? 7,
       historyDepth: input.historyDepth || 'all',
       serviceStartedDate: input.serviceStartedDate || null,
@@ -181,6 +184,7 @@ statusPagesRouter.patch('/:id', validateBody(updateStatusPageSchema), async (req
     'allowThemeToggle',
     'uptimeDays',
     'uptimeDecimals',
+    'uptimeDataSource',
     'recentNoticesDays',
     'historyDepth',
     'serviceStartedDate',
@@ -417,10 +421,68 @@ statusPagesRouter.patch(
 );
 
 statusPagesRouter.delete('/:id/components/:componentId', async (req, res) => {
-  await db
-    .delete(statusPageComponents)
-    .where(eq(statusPageComponents.id, req.params.componentId));
-  res.json({ ok: true });
+  const statusPageId = req.params.id;
+  const componentId = req.params.componentId;
+  const deleteAutoIncidents = req.query.deleteAutoIncidents === 'true';
+
+  const result = sqlite.transaction(() => {
+    const existing = sqlite
+      .prepare(
+        `SELECT id FROM status_page_components WHERE id = ? AND status_page_id = ? LIMIT 1`,
+      )
+      .get(componentId, statusPageId) as { id: string } | undefined;
+
+    if (!existing) {
+      return { found: false, deletedAutoIncidents: 0 };
+    }
+
+    let deletedAutoIncidents = 0;
+
+    if (deleteAutoIncidents) {
+      const exclusiveAutoRows = sqlite
+        .prepare(
+          `SELECT i.id
+           FROM incidents i
+           INNER JOIN incident_components ic ON ic.incident_id = i.id AND ic.component_id = ?
+           WHERE i.status_page_id = ?
+             AND i.is_auto = 1
+             AND (SELECT COUNT(*) FROM incident_components ic2 WHERE ic2.incident_id = i.id) = 1`,
+        )
+        .all(componentId, statusPageId) as Array<{ id: string }>;
+
+      if (exclusiveAutoRows.length > 0) {
+        const delUpdates = sqlite.prepare(`DELETE FROM incident_updates WHERE incident_id = ?`);
+        const delLinks = sqlite.prepare(`DELETE FROM incident_components WHERE incident_id = ?`);
+        const delIncident = sqlite.prepare(`DELETE FROM incidents WHERE id = ?`);
+
+        for (const row of exclusiveAutoRows) {
+          delUpdates.run(row.id);
+          delLinks.run(row.id);
+          const info = delIncident.run(row.id);
+          deletedAutoIncidents += info.changes;
+        }
+      }
+    }
+
+    sqlite
+      .prepare(`DELETE FROM status_page_components WHERE id = ? AND status_page_id = ?`)
+      .run(componentId, statusPageId);
+
+    return { found: true, deletedAutoIncidents };
+  })();
+
+  if (!result.found) {
+    res.status(404).json({ error: 'Component not found' });
+    return;
+  }
+
+  sseHub.broadcast('incident.updated', {
+    statusPageId,
+    componentId,
+    deletedAutoIncidents: result.deletedAutoIncidents,
+  });
+
+  res.json({ ok: true, deletedAutoIncidents: result.deletedAutoIncidents });
 });
 
 statusPagesRouter.post(

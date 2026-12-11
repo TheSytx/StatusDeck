@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
 import { Button } from './button';
 import { Spinner } from './spinner';
@@ -11,6 +12,7 @@ export interface ConfirmDialogProps {
   cancelLabel?: string;
   destructive?: boolean;
   loading?: boolean;
+  children?: ReactNode;
   onConfirm: () => void | Promise<void>;
 }
 
@@ -23,6 +25,7 @@ export function ConfirmDialog({
   cancelLabel = 'Cancel',
   destructive = true,
   loading = false,
+  children,
   onConfirm,
 }: ConfirmDialogProps) {
   return (
@@ -36,6 +39,7 @@ export function ConfirmDialog({
           <AlertDialogPrimitive.Description className="mt-2 text-sm text-zinc-400 leading-relaxed">
             {description}
           </AlertDialogPrimitive.Description>
+          {children && <div className="mt-4">{children}</div>}
           <div className="mt-6 flex items-center justify-end gap-2">
             <AlertDialogPrimitive.Cancel asChild>
               <Button variant="secondary" disabled={loading}>

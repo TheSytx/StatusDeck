@@ -24,7 +24,7 @@ import { decryptJson } from '../lib/crypto.js';
 import { assertTargetAllowed, assertUrlAllowed } from '../lib/ssrf.js';
 import { sseHub } from '../lib/sse.js';
 import { handleAutoIncidentOpen, handleAutoIncidentResolve } from './incident-engine.js';
-import { sendMonitorAlert } from './notification-service.js';
+import { sendGlobalAlert, sendMonitorAlert } from './notification-service.js';
 import {
   executeDockerCheck,
   executeGrpcCheck,
@@ -1103,26 +1103,31 @@ class MonitorEngine {
     serviceName: string,
     containers: DiscoveredDockerContainer[],
   ): { status: 'up' | 'degraded' | 'down'; error: string | null } {
-    const match = containers.find((c) => c.name === serviceName || c.id === serviceName);
+    const clean = (v: string) => v.replace(/^\/+/, '').trim();
+    const target = clean(serviceName);
+    // Match strictly by stable container name first so container recreations (--force-recreate) never cause false downtime
+    const match =
+      containers.find((c) => clean(c.name) === target) ??
+      containers.find((c) => c.id === target);
     if (!match) {
-      return { status: 'down', error: `Container "${serviceName}" not found on agent ${agentName}` };
+      return { status: 'down', error: `Container "${target}" not found on agent ${agentName}` };
     }
     const st = (match.state || '').toLowerCase();
     if (st === 'running') {
       if ((match.health || '').toLowerCase() === 'unhealthy') {
         return {
           status: 'degraded',
-          error: `Container "${serviceName}" is unhealthy${match.statusText ? ` (${match.statusText})` : ''}`,
+          error: `Container "${target}" is unhealthy${match.statusText ? ` (${match.statusText})` : ''}`,
         };
       }
       return { status: 'up', error: null };
     }
     if (st === 'restarting') {
-      return { status: 'degraded', error: `Container "${serviceName}" is restarting` };
+      return { status: 'degraded', error: `Container "${target}" is restarting` };
     }
     return {
       status: 'down',
-      error: `Container "${serviceName}" is ${st || 'stopped'}${match.statusText ? ` (${match.statusText})` : ''}`,
+      error: `Container "${target}" is ${st || 'stopped'}${match.statusText ? ` (${match.statusText})` : ''}`,
     };
   }
 
@@ -1156,6 +1161,7 @@ class MonitorEngine {
     errorMsg: string | null,
     downtimeDeltaSeconds: number,
     now: number,
+    options?: { suppressAlerts?: boolean },
   ): Promise<void> {
     const previousStatus = monitor.status as MonitorStatus;
     const inMaintenance = await isMonitorInSuppressedMaintenance(monitor.id, now);
@@ -1202,6 +1208,10 @@ class MonitorEngine {
         error: errorMsg,
       });
 
+      if (options?.suppressAlerts) {
+        return;
+      }
+
       if (nextStatus === 'down') {
         void sendMonitorAlert(monitor.id, {
           event: 'monitor.down',
@@ -1246,6 +1256,7 @@ class MonitorEngine {
     agentName: string,
     discovered: AgentDiscoveredServices,
     intervalSeconds: number,
+    options?: { suppressAlerts?: boolean },
   ): Promise<void> {
     const linked = await db
       .select()
@@ -1282,6 +1293,7 @@ class MonitorEngine {
         evaluated.error,
         elapsedSec,
         now,
+        options,
       );
     }
   }
@@ -1320,10 +1332,35 @@ class MonitorEngine {
           ),
         );
 
-      const errMsg = `Agent "${agent.name}" is offline (no heartbeat for ${Math.round((now - agent.lastSeenAt) / 1000)}s)`;
+      const missedSec = Math.round((now - agent.lastSeenAt) / 1000);
+      const errMsg = `Agent "${agent.name}" is offline (no heartbeat for ${missedSec}s)`;
+
+      // Suppress individual service alerts/incidents to prevent alert storm; emit ONE node-level alert instead
       for (const monitor of linked) {
-        await this.applyAgentMonitorEvaluation(monitor, 'down', errMsg, 15, now);
+        await this.applyAgentMonitorEvaluation(monitor, 'down', errMsg, 15, now, {
+          suppressAlerts: true,
+        });
       }
+
+      const affectedNames = linked
+        .slice(0, 6)
+        .map((m) => m.name)
+        .join(', ');
+      const suffix =
+        linked.length > 0
+          ? ` ${linked.length} watched service(s) affected (${affectedNames}${linked.length > 6 ? ', ...' : ''}). Per-service alerts suppressed to prevent alert storm.`
+          : '';
+
+      void sendGlobalAlert({
+        event: 'monitor.down',
+        title: `Agent "${agent.name}" is OFFLINE`,
+        message: `Lost heartbeat from agent "${agent.name}" (${agent.hostname || agent.id}) for ${missedSec}s.${suffix}`,
+        severity: 'critical',
+        monitorName: `Agent: ${agent.name}`,
+        target: agent.hostname || agent.id,
+        error: errMsg,
+        timestamp: now,
+      });
     }
   }
 

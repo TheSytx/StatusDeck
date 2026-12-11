@@ -862,8 +862,9 @@ export function SettingsPage() {
                             disabled={clearingCfToken}
                             onClick={() => void handleClearCfToken()}
                             aria-label="Remove saved Cloudflare token"
+                            className="text-zinc-500 hover:text-[#ef4444]"
                           >
-                            <Trash2 className="h-3.5 w-3.5 text-zinc-500 hover:text-[#ef4444]" />
+                            <Trash2 className="h-3.5 w-3.5" />
                           </Button>
                         )}
                       </div>
@@ -991,8 +992,9 @@ export function SettingsPage() {
                             disabled={clearingCfToken}
                             onClick={() => void handleClearCfToken()}
                             aria-label="Remove saved Cloudflare token"
+                            className="text-zinc-500 hover:text-[#ef4444]"
                           >
-                            <Trash2 className="h-3.5 w-3.5 text-zinc-500 hover:text-[#ef4444]" />
+                            <Trash2 className="h-3.5 w-3.5" />
                           </Button>
                         )}
                       </div>

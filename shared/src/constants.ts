@@ -68,6 +68,11 @@ export const STATUS_PAGE_LAYOUT_STYLE_OPTIONS = [
   { value: 'free', label: 'Free (Borderless)' },
   { value: 'boxed', label: 'Boxed (Cards)' },
 ] as const;
+export const UPTIME_DATA_SOURCES = ['monitor_checks', 'incidents_only'] as const;
+export const UPTIME_DATA_SOURCE_OPTIONS = [
+  { value: 'monitor_checks', label: 'Monitor Checks (Raw Telemetry)' },
+  { value: 'incidents_only', label: 'Incidents Only (Synced with Incidents)' },
+] as const;
 export const UPTIME_DECIMALS_OPTIONS = [0, 1, 2, 3] as const;
 export const RECENT_NOTICES_DAYS_OPTIONS = [7, 14, 30, 90] as const;
 export const HISTORY_DEPTH_OPTIONS = ['all', '90', '365'] as const;

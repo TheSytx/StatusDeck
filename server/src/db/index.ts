@@ -115,6 +115,7 @@ export function bootstrapDatabase(): void {
       allow_theme_toggle INTEGER NOT NULL DEFAULT 1,
       uptime_days INTEGER NOT NULL DEFAULT 90,
       uptime_decimals INTEGER NOT NULL DEFAULT 2,
+      uptime_data_source TEXT NOT NULL DEFAULT 'monitor_checks',
       recent_notices_days INTEGER NOT NULL DEFAULT 7,
       history_depth TEXT NOT NULL DEFAULT 'all',
       service_started_date TEXT,
@@ -288,6 +289,7 @@ export function bootstrapDatabase(): void {
     ['enabled_update_channels', `ALTER TABLE status_pages ADD COLUMN enabled_update_channels TEXT NOT NULL DEFAULT '["email","webhook","rss","json"]';`],
     ['layout_style', `ALTER TABLE status_pages ADD COLUMN layout_style TEXT NOT NULL DEFAULT 'free';`],
     ['logo_link_url', `ALTER TABLE status_pages ADD COLUMN logo_link_url TEXT;`],
+    ['uptime_data_source', `ALTER TABLE status_pages ADD COLUMN uptime_data_source TEXT NOT NULL DEFAULT 'monitor_checks';`],
   ];
   for (const [col, sqlStmt] of additiveSpMigrations) {
     if (!existingSpCols.has(col)) {

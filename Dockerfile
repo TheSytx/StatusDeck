@@ -1,5 +1,5 @@
-# Stage 1: Build shared, server, and client workspaces
-FROM node:22-alpine AS builder
+# Stage 1: Build shared, server, and client bundles on native build host CPU
+FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
 
 WORKDIR /app
 
@@ -44,7 +44,7 @@ COPY --from=builder /app/shared/dist ./shared/dist
 COPY --from=builder /app/server/dist ./server/dist
 COPY --from=builder /app/client/dist ./client/dist
 
-RUN mkdir -p /app/data && chown -R statusdeck:statusdeck /app
+RUN mkdir -p /app/data && chown -R statusdeck:statusdeck /app/data
 
 USER statusdeck
 

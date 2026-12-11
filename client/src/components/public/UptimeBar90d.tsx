@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle, Info, XCircle } from '@phosphor-icons/react';
+import { CheckCircle, Info, WarningCircle, XCircle } from '@phosphor-icons/react';
 import { ChevronRight } from 'lucide-react';
 import type {
   DailyIncidentEntry,
@@ -40,7 +40,7 @@ interface DaySegment {
   visualWidthPct: number;
   startMs: number;
   endMs: number;
-  kind: 'up' | 'down' | 'nodata' | 'future';
+  kind: 'up' | 'degraded' | 'down' | 'nodata' | 'future';
   incidentIds: string[];
   componentNames: string[];
 }
@@ -170,26 +170,75 @@ function buildDayTimelineSegments(
   interface OutageWindow {
     start: number;
     end: number;
+    kind: 'down' | 'degraded';
     incidentIds: string[];
     componentNames: string[];
   }
 
-  const rawWindows: OutageWindow[] = [];
+  const downWindows: OutageWindow[] = [];
+  const degradedWindows: OutageWindow[] = [];
   for (const inc of incidents) {
     const start = Math.max(dayStartMs, inc.startedAt);
     const rawEnd = inc.resolvedAt ?? effectiveEndMs;
     const end = Math.min(effectiveEndMs, Math.max(rawEnd, start + 60_000));
     if (start <= effectiveEndMs && end > dayStartMs) {
-      rawWindows.push({
+      const kind: 'down' | 'degraded' = inc.impact === 'minor' ? 'degraded' : 'down';
+      const entry: OutageWindow = {
         start,
         end,
+        kind,
         incidentIds: [inc.id],
         componentNames: [...(inc.componentNames ?? [])],
-      });
+      };
+      if (kind === 'down') downWindows.push(entry);
+      else degradedWindows.push(entry);
     }
   }
 
-  if (rawWindows.length === 0 && (bar.downtimeSeconds > 0 || bar.failedChecks > 0)) {
+  const mergeSameKind = (list: OutageWindow[]): OutageWindow[] => {
+    if (list.length <= 1) return list.map((w) => ({ ...w }));
+    const sorted = [...list].sort((a, b) => a.start - b.start);
+    const out: OutageWindow[] = [{ ...sorted[0] }];
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = out[out.length - 1];
+      const curr = sorted[i];
+      if (curr.start <= prev.end + 180_000) {
+        prev.end = Math.max(prev.end, curr.end);
+        prev.incidentIds = Array.from(new Set([...prev.incidentIds, ...curr.incidentIds]));
+        prev.componentNames = Array.from(new Set([...prev.componentNames, ...curr.componentNames]));
+      } else {
+        out.push({ ...curr });
+      }
+    }
+    return out;
+  };
+
+  const mergedDown = mergeSameKind(downWindows);
+  const mergedDegradedRaw = mergeSameKind(degradedWindows);
+
+  // Subtract outage windows from degraded windows so outage takes precedence on overlap
+  const clippedDegraded: OutageWindow[] = [];
+  for (const deg of mergedDegradedRaw) {
+    let pieces: OutageWindow[] = [deg];
+    for (const d of mergedDown) {
+      const next: OutageWindow[] = [];
+      for (const p of pieces) {
+        if (d.end <= p.start || d.start >= p.end) {
+          next.push(p);
+        } else {
+          if (d.start > p.start) next.push({ ...p, end: d.start });
+          if (d.end < p.end) next.push({ ...p, start: d.end });
+        }
+      }
+      pieces = next;
+      if (pieces.length === 0) break;
+    }
+    clippedDegraded.push(...pieces);
+  }
+
+  const merged = [...mergedDown, ...clippedDegraded].sort((a, b) => a.start - b.start);
+
+  if (merged.length === 0 && (bar.downtimeSeconds > 0 || bar.failedChecks > 0)) {
     const elapsedMs = Math.max(1, effectiveEndMs - dayStartMs);
     const ratio =
       bar.failedChecks >= bar.totalChecks && bar.successfulChecks === 0
@@ -224,7 +273,40 @@ function buildDayTimelineSegments(
     return normalizeVisualSegments(parts);
   }
 
-  if (rawWindows.length === 0) {
+  if (merged.length === 0 && bar.degradedChecks > 0) {
+    const elapsedMs = Math.max(1, effectiveEndMs - dayStartMs);
+    const ratio =
+      bar.degradedChecks >= bar.totalChecks && bar.successfulChecks === 0
+        ? 1
+        : Math.min(1, Math.max(0.04, bar.degradedChecks / Math.max(1, bar.totalChecks)));
+    const degMs = Math.round(ratio * elapsedMs);
+    const splitMs = effectiveEndMs - degMs;
+    const parts: Array<Omit<DaySegment, 'visualStartPct'>> = [];
+    if (splitMs > dayStartMs) {
+      parts.push({
+        id: 'up-0',
+        visualWidthPct: ((splitMs - dayStartMs) / dayDurationMs) * 100,
+        startMs: dayStartMs,
+        endMs: splitMs,
+        kind: 'up',
+        incidentIds: [],
+        componentNames: [],
+      });
+    }
+    parts.push({
+      id: 'degraded-fallback',
+      visualWidthPct: Math.max(2, (degMs / dayDurationMs) * 100),
+      startMs: splitMs,
+      endMs: effectiveEndMs,
+      kind: 'degraded',
+      incidentIds: [],
+      componentNames: [],
+    });
+    if (futurePart) parts.push(futurePart);
+    return normalizeVisualSegments(parts);
+  }
+
+  if (merged.length === 0) {
     const parts: Array<Omit<DaySegment, 'visualStartPct'>> = [
       {
         id: 'up-all',
@@ -238,21 +320,6 @@ function buildDayTimelineSegments(
     ];
     if (futurePart) parts.push(futurePart);
     return normalizeVisualSegments(parts);
-  }
-
-  // Merge overlapping or closely adjacent outage windows (within 3 minutes)
-  rawWindows.sort((a, b) => a.start - b.start);
-  const merged: OutageWindow[] = [rawWindows[0]];
-  for (let i = 1; i < rawWindows.length; i++) {
-    const prev = merged[merged.length - 1];
-    const curr = rawWindows[i];
-    if (curr.start <= prev.end + 180_000) {
-      prev.end = Math.max(prev.end, curr.end);
-      prev.incidentIds = Array.from(new Set([...prev.incidentIds, ...curr.incidentIds]));
-      prev.componentNames = Array.from(new Set([...prev.componentNames, ...curr.componentNames]));
-    } else {
-      merged.push(curr);
-    }
   }
 
   const parts: Array<Omit<DaySegment, 'visualStartPct'>> = [];
@@ -273,11 +340,11 @@ function buildDayTimelineSegments(
     }
     const rawWidthPct = ((w.end - w.start) / dayDurationMs) * 100;
     parts.push({
-      id: `down-${seq++}`,
+      id: `${w.kind}-${seq++}`,
       visualWidthPct: Math.max(2, rawWidthPct),
       startMs: w.start,
       endMs: w.end,
-      kind: 'down',
+      kind: w.kind,
       incidentIds: w.incidentIds,
       componentNames: w.componentNames,
     });
@@ -380,6 +447,7 @@ export function UptimeBar90d({
   const isDefaultBrand = !accentColor || accentColor.toLowerCase() === '#05d7a0';
   const okColor = isLight ? (isDefaultBrand ? '#00a884' : accentColor) : accentColor || '#05d7a0';
   const noDataColor = isLight ? '#e4e4e7' : '#27272a';
+  const degradedColor = '#f59e0b';
   const outageColor = '#ef4444';
 
   // 1:1 CSS pixel geometry for the SVG bars (zero horizontal distortion)
@@ -436,7 +504,10 @@ export function UptimeBar90d({
 
   const highlightedIncidentIds = useMemo(() => {
     if (hoveredIncidentId) return new Set([hoveredIncidentId]);
-    if (hoveredStripSegment && hoveredStripSegment.kind === 'down') {
+    if (
+      hoveredStripSegment &&
+      (hoveredStripSegment.kind === 'down' || hoveredStripSegment.kind === 'degraded')
+    ) {
       return new Set(hoveredStripSegment.incidentIds);
     }
     return null;
@@ -446,7 +517,7 @@ export function UptimeBar90d({
   const indicatorLabel = useMemo(() => {
     if (!activeBar || indicatorPct === null || !activeSegment) return null;
 
-    if (activeSegment.kind === 'down') {
+    if (activeSegment.kind === 'down' || activeSegment.kind === 'degraded') {
       const rangeText = `${formatCustomTime(activeSegment.startMs, timeFormat, locale)} → ${formatCustomTime(activeSegment.endMs, timeFormat, locale)}`;
       if (isGroup && activeSegment.componentNames.length > 0) {
         return `${rangeText} · ${activeSegment.componentNames.join(', ')}`;
@@ -531,32 +602,36 @@ export function UptimeBar90d({
             const isActive = activeIdx === i;
             const dimmed = activeIdx !== null && !isActive;
 
-            let outageHeight = 0;
+            let issueHeight = 0;
+            let issueColor = outageColor;
             if (bar.totalChecks > 0 && (bar.downtimeSeconds > 0 || bar.failedChecks > 0)) {
               if (bar.failedChecks >= bar.totalChecks && bar.successfulChecks === 0) {
-                outageHeight = 34;
+                issueHeight = 34;
               } else {
                 const ratio =
                   bar.downtimeSeconds > 0
                     ? Math.min(1, bar.downtimeSeconds / 86400)
                     : Math.min(1, bar.failedChecks / bar.totalChecks);
-                outageHeight = Math.max(5, Math.min(34, Math.round(ratio * 34)));
+                issueHeight = Math.max(5, Math.min(34, Math.round(ratio * 34)));
+              }
+            } else if (bar.totalChecks > 0 && bar.degradedChecks > 0) {
+              issueColor = degradedColor;
+              if (bar.degradedChecks >= bar.totalChecks && bar.successfulChecks === 0) {
+                issueHeight = 34;
+              } else {
+                const ratio = Math.min(1, bar.degradedChecks / bar.totalChecks);
+                issueHeight = Math.max(5, Math.min(34, Math.round(ratio * 34)));
               }
             }
 
-            const degradedOnly = bar.totalChecks > 0 && outageHeight === 0 && bar.degradedChecks > 0;
-            const dayFill = !hasData
-              ? noDataColor
-              : degradedOnly
-                ? '#f59e0b'
-                : okColor;
+            const dayFill = !hasData ? noDataColor : okColor;
 
-            const isFullDayOutage = outageHeight >= 33.5;
-            const hasPartialOutage = outageHeight > 0 && !isFullDayOutage;
+            const isFullDayOutage = issueHeight >= 33.5;
+            const hasPartialOutage = issueHeight > 0 && !isFullDayOutage;
             const outageRadius = hasPartialOutage
-              ? Math.min(barWidth / 2, outageHeight, 4)
+              ? Math.min(barWidth / 2, issueHeight, 4)
               : 0;
-            const outageY = hasPartialOutage ? 34 - outageHeight : 0;
+            const outageY = hasPartialOutage ? 34 - issueHeight : 0;
             const outagePath = hasPartialOutage
               ? `M ${x} 34 L ${x} ${outageY + outageRadius} A ${outageRadius} ${outageRadius} 0 0 1 ${x + outageRadius} ${outageY} L ${x + barWidth - outageRadius} ${outageY} A ${outageRadius} ${outageRadius} 0 0 1 ${x + barWidth} ${outageY + outageRadius} L ${x + barWidth} 34 Z`
               : '';
@@ -586,7 +661,7 @@ export function UptimeBar90d({
               >
                 <g clipPath={clipAttr}>
                   {isFullDayOutage ? (
-                    <rect x={x} y={0} width={barWidth} height={34} fill={outageColor} />
+                    <rect x={x} y={0} width={barWidth} height={34} fill={issueColor} />
                   ) : hasPartialOutage ? (
                     <>
                       {/* Stop upper fill at outageY + outageRadius so green never bleeds behind lower outage corners */}
@@ -597,7 +672,7 @@ export function UptimeBar90d({
                         height={Math.min(34, outageY + outageRadius)}
                         fill={dayFill}
                       />
-                      <path d={outagePath} fill={outageColor} />
+                      <path d={outagePath} fill={issueColor} />
                     </>
                   ) : (
                     <rect x={x} y={0} width={barWidth} height={34} fill={dayFill} />
@@ -649,12 +724,21 @@ export function UptimeBar90d({
 
                     const rowInner = (
                       <>
-                        <XCircle
-                          size={24}
-                          weight="fill"
-                          aria-hidden="true"
-                          className="shrink-0 text-[#ef4444]"
-                        />
+                        {inc.impact === 'minor' ? (
+                          <WarningCircle
+                            size={24}
+                            weight="fill"
+                            aria-hidden="true"
+                            className="shrink-0 text-[#f59e0b]"
+                          />
+                        ) : (
+                          <XCircle
+                            size={24}
+                            weight="fill"
+                            aria-hidden="true"
+                            className="shrink-0 text-[#ef4444]"
+                          />
+                        )}
                         <span
                           className={cn(
                             'truncate text-xs',
@@ -832,7 +916,7 @@ export function UptimeBar90d({
                   {daySegments.map((seg) => {
                     const segHighlighted =
                       (listLinkedSegment !== null && listLinkedSegment.id === seg.id) ||
-                      (hoveredSegId === seg.id && seg.kind === 'down');
+                      (hoveredSegId === seg.id && (seg.kind === 'down' || seg.kind === 'degraded'));
                     const segDimmed =
                       listLinkedSegment !== null && listLinkedSegment.id !== seg.id;
 
@@ -850,9 +934,11 @@ export function UptimeBar90d({
                           backgroundColor:
                             seg.kind === 'down'
                               ? outageColor
-                              : seg.kind === 'up'
-                                ? okColor
-                                : noDataColor,
+                              : seg.kind === 'degraded'
+                                ? degradedColor
+                                : seg.kind === 'up'
+                                  ? okColor
+                                  : noDataColor,
                         }}
                       />
                     );

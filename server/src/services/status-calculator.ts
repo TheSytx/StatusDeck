@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, lte } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import {
   DEFAULT_UPDATE_CHANNELS,
   UPDATE_CHANNEL_TYPES,
@@ -6,6 +6,7 @@ import {
   type DailyStatBar,
   type DateFormatOption,
   type HistoryDepth,
+  type IncidentImpact,
   type IncidentStatus,
   type MonitorStatus,
   type OverallSystemStatus,
@@ -18,6 +19,7 @@ import {
   type ShortDateFormatOption,
   type TimeFormatOption,
   type UpdateChannelType,
+  type UptimeDataSource,
   type UptimeDecimals,
 } from '@statusdeck/shared';
 import { db } from '../db/index.js';
@@ -82,6 +84,153 @@ export function computeDayUptimePercent(
   }
   const okChecks = Math.max(0, totalChecks - failedChecks);
   return Number(((okChecks / totalChecks) * 100).toFixed(4));
+}
+
+interface TimeInterval {
+  start: number;
+  end: number;
+}
+
+function mergeTimeIntervals(intervals: TimeInterval[]): TimeInterval[] {
+  const valid = intervals.filter((iv) => iv.end > iv.start).sort((a, b) => a.start - b.start);
+  if (valid.length <= 1) return valid.map((iv) => ({ ...iv }));
+  const merged: TimeInterval[] = [{ ...valid[0] }];
+  for (let i = 1; i < valid.length; i++) {
+    const prev = merged[merged.length - 1];
+    const curr = valid[i];
+    if (curr.start <= prev.end) {
+      prev.end = Math.max(prev.end, curr.end);
+    } else {
+      merged.push({ ...curr });
+    }
+  }
+  return merged;
+}
+
+function subtractTimeIntervals(base: TimeInterval[], subtract: TimeInterval[]): TimeInterval[] {
+  if (base.length === 0 || subtract.length === 0) return base;
+  const result: TimeInterval[] = [];
+  for (const b of base) {
+    let pieces: TimeInterval[] = [b];
+    for (const s of subtract) {
+      const next: TimeInterval[] = [];
+      for (const p of pieces) {
+        if (s.end <= p.start || s.start >= p.end) {
+          next.push(p);
+        } else {
+          if (s.start > p.start) next.push({ start: p.start, end: s.start });
+          if (s.end < p.end) next.push({ start: s.end, end: p.end });
+        }
+      }
+      pieces = next;
+      if (pieces.length === 0) break;
+    }
+    result.push(...pieces);
+  }
+  return result;
+}
+
+function sumIntervalsMs(intervals: TimeInterval[]): number {
+  let total = 0;
+  for (const iv of intervals) {
+    if (iv.end > iv.start) total += iv.end - iv.start;
+  }
+  return total;
+}
+
+function buildIncidentsOnlyDailyBar(params: {
+  date: string;
+  todayUtcIso: string;
+  now: number;
+  effectiveStartDate: string;
+  dayIncidents: DailyIncidentEntry[];
+}): DailyStatBar {
+  const { date, todayUtcIso, now, effectiveStartDate, dayIncidents } = params;
+  if (date < effectiveStartDate || date > todayUtcIso) {
+    return {
+      date,
+      totalChecks: 0,
+      successfulChecks: 0,
+      degradedChecks: 0,
+      failedChecks: 0,
+      downtimeSeconds: 0,
+      uptimePercent: null,
+      avgResponseTimeMs: null,
+      p95ResponseTimeMs: null,
+      incidentTitles: [],
+      incidents: [],
+    };
+  }
+
+  const dayStartMs = Date.parse(`${date}T00:00:00.000Z`);
+  const dayEndMs = dayStartMs + 86_400_000;
+  const effectiveEndMs =
+    date === todayUtcIso ? Math.min(dayEndMs, Math.max(dayStartMs + 1000, now)) : dayEndMs;
+  const windowMs = Math.max(1000, effectiveEndMs - dayStartMs);
+  const windowSec = Math.max(1, Math.round(windowMs / 1000));
+
+  const outageRaw: TimeInterval[] = [];
+  const degradedRaw: TimeInterval[] = [];
+
+  for (const inc of dayIncidents) {
+    const start = Math.max(dayStartMs, inc.startedAt);
+    const rawEnd = inc.resolvedAt ?? now;
+    const end = Math.min(effectiveEndMs, rawEnd);
+    if (end <= start) continue;
+    if (inc.impact === 'minor') {
+      degradedRaw.push({ start, end });
+    } else {
+      outageRaw.push({ start, end });
+    }
+  }
+
+  const mergedOutage = mergeTimeIntervals(outageRaw);
+  const mergedDegraded = subtractTimeIntervals(mergeTimeIntervals(degradedRaw), mergedOutage);
+
+  const outageMs = Math.min(windowMs, sumIntervalsMs(mergedOutage));
+  const degradedMs = Math.min(Math.max(0, windowMs - outageMs), sumIntervalsMs(mergedDegraded));
+
+  const outageSec =
+    outageMs > 0 ? Math.min(windowSec, Math.max(1, Math.round(outageMs / 1000))) : 0;
+  const degradedSec =
+    degradedMs > 0
+      ? Math.min(Math.max(0, windowSec - outageSec), Math.max(1, Math.round(degradedMs / 1000)))
+      : 0;
+  const okSec = Math.max(0, windowSec - outageSec - degradedSec);
+  const uptimePercent = Number(
+    (Math.max(0, Math.min(1, (windowMs - outageMs) / windowMs)) * 100).toFixed(4),
+  );
+
+  return {
+    date,
+    totalChecks: windowSec,
+    successfulChecks: okSec,
+    degradedChecks: degradedSec,
+    failedChecks: outageSec,
+    downtimeSeconds: outageSec,
+    uptimePercent,
+    avgResponseTimeMs: null,
+    p95ResponseTimeMs: null,
+    incidentTitles: dayIncidents.map((i) => i.title),
+    incidents: dayIncidents,
+  };
+}
+
+async function fetchEarliestMonitorDates(monitorIds: string[]): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  if (monitorIds.length === 0) return map;
+  const rows = await db
+    .select({
+      monitorId: monitorDailyStats.monitorId,
+      minDate: sql<string>`MIN(${monitorDailyStats.date})`,
+    })
+    .from(monitorDailyStats)
+    .where(inArray(monitorDailyStats.monitorId, monitorIds))
+    .groupBy(monitorDailyStats.monitorId);
+  for (const row of rows) {
+    if (row.minDate) map.set(row.monitorId, row.minDate);
+  }
+  return map;
 }
 
 /**
@@ -234,13 +383,20 @@ export async function buildPublicStatusPagePayload(
       : 7;
   const historyDepth: HistoryDepth =
     page.historyDepth === '90' || page.historyDepth === '365' ? page.historyDepth : 'all';
+  const uptimeDataSource: UptimeDataSource =
+    page.uptimeDataSource === 'incidents_only' ? 'incidents_only' : 'monitor_checks';
   const serviceStartedDate = page.serviceStartedDate || null;
   const enabledUpdateChannels = parseUpdateChannels(page.enabledUpdateChannels);
 
   const dates = getLastNDates(uptimeDays);
   const startDate = dates[0];
   const now = Date.now();
-  const windowAgoMs = now - Math.max(uptimeDays, recentNoticesDays) * 86_400_000;
+  const todayUtcIso = formatUtcDate(now);
+  const windowStartMs = Date.parse(`${startDate}T00:00:00.000Z`);
+  const windowAgoMs = Math.min(
+    windowStartMs,
+    now - Math.max(uptimeDays, recentNoticesDays) * 86_400_000,
+  );
   const recentCutoffMs = now - recentNoticesDays * 86_400_000;
   const historyCutoffMs =
     historyDepth === '90'
@@ -264,7 +420,16 @@ export async function buildPublicStatusPagePayload(
       db
         .select()
         .from(incidents)
-        .where(and(eq(incidents.statusPageId, page.id), gte(incidents.startedAt, windowAgoMs)))
+        .where(
+          and(
+            eq(incidents.statusPageId, page.id),
+            or(
+              gte(incidents.startedAt, windowAgoMs),
+              isNull(incidents.resolvedAt),
+              gte(incidents.resolvedAt, windowAgoMs),
+            ),
+          ),
+        )
         .orderBy(desc(incidents.startedAt)),
       db
         .select()
@@ -285,11 +450,11 @@ export async function buildPublicStatusPagePayload(
     new Set(componentsRows.map((c) => c.monitorId).filter((id): id is string => Boolean(id))),
   );
 
-  const [monitorRows, dailyRows] = await Promise.all([
+  const [monitorRows, dailyRows, earliestMonitorDateMap] = await Promise.all([
     monitorIds.length > 0
       ? db.select().from(monitors).where(inArray(monitors.id, monitorIds))
       : Promise.resolve([]),
-    monitorIds.length > 0
+    monitorIds.length > 0 && uptimeDataSource === 'monitor_checks'
       ? db
           .select()
           .from(monitorDailyStats)
@@ -300,6 +465,9 @@ export async function buildPublicStatusPagePayload(
             ),
           )
       : Promise.resolve([]),
+    uptimeDataSource === 'incidents_only' && !serviceStartedDate
+      ? fetchEarliestMonitorDates(monitorIds)
+      : Promise.resolve(new Map<string, string>()),
   ]);
 
   const monitorMap = new Map(monitorRows.map((m) => [m.id, m]));
@@ -316,7 +484,7 @@ export async function buildPublicStatusPagePayload(
           .select()
           .from(incidentUpdates)
           .where(inArray(incidentUpdates.incidentId, incidentIds))
-          .orderBy(desc(incidentUpdates.createdAt))
+          .orderBy(desc(incidentUpdates.createdAt), sql`rowid DESC`)
       : Promise.resolve([]),
     incidentIds.length > 0
       ? db
@@ -331,36 +499,79 @@ export async function buildPublicStatusPagePayload(
 
   const incidentTitlesByCompDate = new Map<string, Set<string>>();
   const incidentEntriesByCompDate = new Map<string, Map<string, DailyIncidentEntry>>();
-  const activeImpactByComponent = new Map<string, 'minor' | 'major' | 'critical'>();
+  const activeImpactByComponent = new Map<string, IncidentImpact>();
+  const earliestCompIncidentDate = new Map<string, string>();
+  const windowEndMs = Date.parse(`${dates[dates.length - 1]}T23:59:59.999Z`);
 
+  const incLinkedCompIds = new Map<string, string[]>();
   for (const ic of incCompRows) {
-    const inc = incidentRows.find((i) => i.id === ic.incidentId);
-    if (!inc) continue;
-    const dateKey = formatUtcDate(inc.startedAt);
-    const mapKey = `${ic.componentId}:${dateKey}`;
-    const set = incidentTitlesByCompDate.get(mapKey) || new Set<string>();
-    set.add(inc.title);
-    incidentTitlesByCompDate.set(mapKey, set);
+    const list = incLinkedCompIds.get(ic.incidentId) || [];
+    list.push(ic.componentId);
+    incLinkedCompIds.set(ic.incidentId, list);
+  }
 
-    const compName = compMap.get(ic.componentId)?.name;
-    const entryMap = incidentEntriesByCompDate.get(mapKey) || new Map<string, DailyIncidentEntry>();
-    entryMap.set(inc.id, {
-      id: inc.id,
-      title: inc.title,
-      status: inc.status as IncidentStatus,
-      startedAt: inc.startedAt,
-      resolvedAt: inc.resolvedAt,
-      downtimeSeconds: inc.downtimeSeconds,
-      componentNames: compName ? [compName] : [],
-    });
-    incidentEntriesByCompDate.set(mapKey, entryMap);
+  for (const inc of incidentRows) {
+    const linkedIds = incLinkedCompIds.get(inc.id) || [];
+    // Active impact applies to explicitly linked components (or all if page-wide)
+    const targetCompIds = linkedIds.length > 0 ? linkedIds : componentsRows.map((c) => c.id);
 
     if (inc.status !== 'resolved') {
-      const impact = inc.impact as 'minor' | 'major' | 'critical';
-      const existing = activeImpactByComponent.get(ic.componentId);
+      const impact = inc.impact as IncidentImpact;
       const rank = { minor: 1, major: 2, critical: 3 };
-      if (!existing || rank[impact] > rank[existing]) {
-        activeImpactByComponent.set(ic.componentId, impact);
+      for (const cid of targetCompIds) {
+        const existing = activeImpactByComponent.get(cid);
+        if (!existing || rank[impact] > rank[existing]) {
+          activeImpactByComponent.set(cid, impact);
+        }
+      }
+    }
+
+    const incStartIso = formatUtcDate(inc.startedAt);
+    for (const cid of targetCompIds) {
+      const prevMin = earliestCompIncidentDate.get(cid);
+      if (!prevMin || incStartIso < prevMin) {
+        earliestCompIncidentDate.set(cid, incStartIso);
+      }
+    }
+
+    const endMs = inc.resolvedAt ?? now;
+    if (endMs < windowStartMs || inc.startedAt > windowEndMs) continue;
+
+    const clampedStart = Math.max(inc.startedAt, windowStartMs);
+    const clampedEnd = Math.min(endMs, windowEndMs);
+    const startDayMs = Date.UTC(
+      new Date(clampedStart).getUTCFullYear(),
+      new Date(clampedStart).getUTCMonth(),
+      new Date(clampedStart).getUTCDate(),
+    );
+    const endDayMs = Date.UTC(
+      new Date(clampedEnd).getUTCFullYear(),
+      new Date(clampedEnd).getUTCMonth(),
+      new Date(clampedEnd).getUTCDate(),
+    );
+
+    for (let dMs = startDayMs; dMs <= endDayMs; dMs += 86_400_000) {
+      const dateKey = formatUtcDate(dMs);
+      for (const cid of targetCompIds) {
+        const mapKey = `${cid}:${dateKey}`;
+        const set = incidentTitlesByCompDate.get(mapKey) || new Set<string>();
+        set.add(inc.title);
+        incidentTitlesByCompDate.set(mapKey, set);
+
+        const compName = compMap.get(cid)?.name;
+        const entryMap =
+          incidentEntriesByCompDate.get(mapKey) || new Map<string, DailyIncidentEntry>();
+        entryMap.set(inc.id, {
+          id: inc.id,
+          title: inc.title,
+          status: inc.status as IncidentStatus,
+          impact: inc.impact as IncidentImpact,
+          startedAt: inc.startedAt,
+          resolvedAt: inc.resolvedAt,
+          downtimeSeconds: inc.downtimeSeconds,
+          componentNames: compName ? [compName] : [],
+        });
+        incidentEntriesByCompDate.set(mapKey, entryMap);
       }
     }
   }
@@ -470,52 +681,80 @@ export async function buildPublicStatusPagePayload(
       }
     }
 
-    const dailyBars: DailyStatBar[] = dates.map((date) => {
-      const beforeStart = Boolean(serviceStartedDate && date < serviceStartedDate);
-      const stat =
-        !beforeStart && comp.monitorId
-          ? statsByMonitorDate.get(`${comp.monitorId}:${date}`)
-          : undefined;
-      const titles = beforeStart
-        ? []
-        : Array.from(incidentTitlesByCompDate.get(`${comp.id}:${date}`) || []);
-      const dayIncidents = beforeStart
-        ? []
-        : Array.from(incidentEntriesByCompDate.get(`${comp.id}:${date}`)?.values() || []);
+    let dailyBars: DailyStatBar[];
+    if (uptimeDataSource === 'incidents_only') {
+      const compCreatedIso = formatUtcDate(comp.createdAt || page.createdAt);
+      const earliestMonitorIso = comp.monitorId
+        ? earliestMonitorDateMap.get(comp.monitorId)
+        : undefined;
+      const earliestIncIso = earliestCompIncidentDate.get(comp.id);
+      let baseStartIso = earliestMonitorIso ?? compCreatedIso;
+      if (earliestIncIso && earliestIncIso < baseStartIso) {
+        baseStartIso = earliestIncIso;
+      }
+      const effectiveStartDate = serviceStartedDate ?? baseStartIso;
 
-      if (!stat || stat.totalChecks === 0) {
-        const assumedOperational = Boolean(
-          serviceStartedDate && date >= serviceStartedDate && dayIncidents.length === 0,
-        );
+      dailyBars = dates.map((date) => {
+        const beforeStart = date < effectiveStartDate;
+        const dayIncidents = beforeStart
+          ? []
+          : Array.from(incidentEntriesByCompDate.get(`${comp.id}:${date}`)?.values() || []);
+        return buildIncidentsOnlyDailyBar({
+          date,
+          todayUtcIso,
+          now,
+          effectiveStartDate,
+          dayIncidents,
+        });
+      });
+    } else {
+      dailyBars = dates.map((date) => {
+        const beforeStart = Boolean(serviceStartedDate && date < serviceStartedDate);
+        const stat =
+          !beforeStart && comp.monitorId
+            ? statsByMonitorDate.get(`${comp.monitorId}:${date}`)
+            : undefined;
+        const titles = beforeStart
+          ? []
+          : Array.from(incidentTitlesByCompDate.get(`${comp.id}:${date}`) || []);
+        const dayIncidents = beforeStart
+          ? []
+          : Array.from(incidentEntriesByCompDate.get(`${comp.id}:${date}`)?.values() || []);
+
+        if (!stat || stat.totalChecks === 0) {
+          const assumedOperational = Boolean(
+            serviceStartedDate && date >= serviceStartedDate && dayIncidents.length === 0,
+          );
+          return {
+            date,
+            totalChecks: 0,
+            successfulChecks: 0,
+            degradedChecks: 0,
+            failedChecks: 0,
+            downtimeSeconds: 0,
+            uptimePercent: assumedOperational ? 100 : null,
+            avgResponseTimeMs: null,
+            p95ResponseTimeMs: null,
+            incidentTitles: titles,
+            incidents: dayIncidents,
+          };
+        }
+
         return {
           date,
-          totalChecks: 0,
-          successfulChecks: 0,
-          degradedChecks: 0,
-          failedChecks: 0,
-          downtimeSeconds: 0,
-          uptimePercent: assumedOperational ? 100 : null,
-          avgResponseTimeMs: null,
-          p95ResponseTimeMs: null,
+          totalChecks: stat.totalChecks,
+          successfulChecks: stat.successfulChecks,
+          degradedChecks: stat.degradedChecks,
+          failedChecks: stat.failedChecks,
+          downtimeSeconds: stat.downtimeSeconds,
+          uptimePercent: computeDayUptimePercent(stat.totalChecks, stat.failedChecks),
+          avgResponseTimeMs: stat.avgResponseTimeMs,
+          p95ResponseTimeMs: stat.p95ResponseTimeMs,
           incidentTitles: titles,
           incidents: dayIncidents,
         };
-      }
-
-      return {
-        date,
-        totalChecks: stat.totalChecks,
-        successfulChecks: stat.successfulChecks,
-        degradedChecks: stat.degradedChecks,
-        failedChecks: stat.failedChecks,
-        downtimeSeconds: stat.downtimeSeconds,
-        uptimePercent: computeDayUptimePercent(stat.totalChecks, stat.failedChecks),
-        avgResponseTimeMs: stat.avgResponseTimeMs,
-        p95ResponseTimeMs: stat.p95ResponseTimeMs,
-        incidentTitles: titles,
-        incidents: dayIncidents,
-      };
-    });
+      });
+    }
 
     return {
       id: comp.id,
@@ -576,6 +815,7 @@ export async function buildPublicStatusPagePayload(
       allowThemeToggle: page.allowThemeToggle,
       uptimeDays,
       uptimeDecimals,
+      uptimeDataSource,
       recentNoticesDays,
       historyDepth,
       serviceStartedDate,
@@ -694,7 +934,7 @@ export async function buildPublicIncidentHistory(
           .select()
           .from(incidentUpdates)
           .where(inArray(incidentUpdates.incidentId, incidentIds))
-          .orderBy(desc(incidentUpdates.createdAt))
+          .orderBy(desc(incidentUpdates.createdAt), sql`rowid DESC`)
       : Promise.resolve([]),
     incidentIds.length > 0
       ? db
@@ -790,16 +1030,18 @@ export async function buildPublicIncidentHistory(
     const rangeEndIso = rangeDates[rangeDates.length - 1];
     const todayUtcIso = formatUtcDate(now);
     const serviceStartedDate = page.serviceStartedDate || null;
+    const uptimeDataSource: UptimeDataSource =
+      page.uptimeDataSource === 'incidents_only' ? 'incidents_only' : 'monitor_checks';
 
     const rangeMonitorIds = Array.from(
       new Set(allComponents.map((c) => c.monitorId).filter((id): id is string => Boolean(id))),
     );
 
-    const [rangeMonitorRows, rangeDailyRows] = await Promise.all([
+    const [rangeMonitorRows, rangeDailyRows, rangeEarliestMonitorDates] = await Promise.all([
       rangeMonitorIds.length > 0
         ? db.select().from(monitors).where(inArray(monitors.id, rangeMonitorIds))
         : Promise.resolve([]),
-      rangeMonitorIds.length > 0
+      rangeMonitorIds.length > 0 && uptimeDataSource === 'monitor_checks'
         ? db
             .select()
             .from(monitorDailyStats)
@@ -811,6 +1053,9 @@ export async function buildPublicIncidentHistory(
               ),
             )
         : Promise.resolve([]),
+      uptimeDataSource === 'incidents_only' && !serviceStartedDate
+        ? fetchEarliestMonitorDates(rangeMonitorIds)
+        : Promise.resolve(new Map<string, string>()),
     ]);
 
     const rangeMonitorMap = new Map(rangeMonitorRows.map((m) => [m.id, m]));
@@ -822,10 +1067,21 @@ export async function buildPublicIncidentHistory(
     // Index incidents in this range by component + date
     const rangeIncTitles = new Map<string, Set<string>>();
     const rangeIncEntries = new Map<string, Map<string, DailyIncidentEntry>>();
+    const rangeEarliestIncDate = new Map<string, string>();
     const rangeStartMs = Date.parse(`${rangeStartIso}T00:00:00.000Z`);
     const rangeEndMs = Date.parse(`${rangeEndIso}T23:59:59.999Z`);
 
     for (const inc of formatted) {
+      const linkedIds = inc.affectedComponents.map((c) => c.id);
+      const targetCompIds = linkedIds.length > 0 ? linkedIds : allComponents.map((c) => c.id);
+      const incStartIso = formatUtcDate(inc.startedAt);
+      for (const cid of targetCompIds) {
+        const prevMin = rangeEarliestIncDate.get(cid);
+        if (!prevMin || incStartIso < prevMin) {
+          rangeEarliestIncDate.set(cid, incStartIso);
+        }
+      }
+
       const endMs = inc.resolvedAt ?? now;
       if (endMs < rangeStartMs || inc.startedAt > rangeEndMs) continue;
       const startDayMs = Date.UTC(
@@ -838,8 +1094,6 @@ export async function buildPublicIncidentHistory(
         new Date(Math.min(endMs, rangeEndMs)).getUTCMonth(),
         new Date(Math.min(endMs, rangeEndMs)).getUTCDate(),
       );
-      const linkedIds = inc.affectedComponents.map((c) => c.id);
-      const targetCompIds = linkedIds.length > 0 ? linkedIds : allComponents.map((c) => c.id);
       for (let dMs = startDayMs; dMs <= endDayMs; dMs += 86_400_000) {
         const dIso = formatUtcDate(dMs);
         for (const cid of targetCompIds) {
@@ -856,6 +1110,7 @@ export async function buildPublicIncidentHistory(
               id: inc.id,
               title: inc.title,
               status: inc.status,
+              impact: inc.impact,
               startedAt: inc.startedAt,
               resolvedAt: inc.resolvedAt,
               downtimeSeconds: inc.downtimeSeconds,
@@ -879,56 +1134,88 @@ export async function buildPublicIncidentHistory(
         (monitor?.status as MonitorStatus | undefined) ||
         'pending';
 
-      const dailyBars: DailyStatBar[] = rangeDates.map((date) => {
-        const beforeStart = Boolean(serviceStartedDate && date < serviceStartedDate);
-        const isFuture = date > todayUtcIso;
-        const stat =
-          !beforeStart && !isFuture && comp.monitorId
-            ? rangeStatsMap.get(`${comp.monitorId}:${date}`)
-            : undefined;
-        const titles =
-          beforeStart || isFuture ? [] : Array.from(rangeIncTitles.get(`${comp.id}:${date}`) || []);
-        const dayIncidents =
-          beforeStart || isFuture
-            ? []
-            : Array.from(rangeIncEntries.get(`${comp.id}:${date}`)?.values() || []);
+      let dailyBars: DailyStatBar[];
+      if (uptimeDataSource === 'incidents_only') {
+        const compCreatedIso = formatUtcDate(comp.createdAt || page.createdAt);
+        const earliestMonitorIso = comp.monitorId
+          ? rangeEarliestMonitorDates.get(comp.monitorId)
+          : undefined;
+        const earliestIncIso = rangeEarliestIncDate.get(comp.id);
+        let baseStartIso = earliestMonitorIso ?? compCreatedIso;
+        if (earliestIncIso && earliestIncIso < baseStartIso) {
+          baseStartIso = earliestIncIso;
+        }
+        const effectiveStartDate = serviceStartedDate ?? baseStartIso;
 
-        if (!stat || stat.totalChecks === 0) {
-          const assumedOperational = Boolean(
-            serviceStartedDate &&
-              date >= serviceStartedDate &&
-              date <= todayUtcIso &&
-              dayIncidents.length === 0,
-          );
+        dailyBars = rangeDates.map((date) => {
+          const beforeStart = date < effectiveStartDate;
+          const isFuture = date > todayUtcIso;
+          const dayIncidents =
+            beforeStart || isFuture
+              ? []
+              : Array.from(rangeIncEntries.get(`${comp.id}:${date}`)?.values() || []);
+          return buildIncidentsOnlyDailyBar({
+            date,
+            todayUtcIso,
+            now,
+            effectiveStartDate,
+            dayIncidents,
+          });
+        });
+      } else {
+        dailyBars = rangeDates.map((date) => {
+          const beforeStart = Boolean(serviceStartedDate && date < serviceStartedDate);
+          const isFuture = date > todayUtcIso;
+          const stat =
+            !beforeStart && !isFuture && comp.monitorId
+              ? rangeStatsMap.get(`${comp.monitorId}:${date}`)
+              : undefined;
+          const titles =
+            beforeStart || isFuture
+              ? []
+              : Array.from(rangeIncTitles.get(`${comp.id}:${date}`) || []);
+          const dayIncidents =
+            beforeStart || isFuture
+              ? []
+              : Array.from(rangeIncEntries.get(`${comp.id}:${date}`)?.values() || []);
+
+          if (!stat || stat.totalChecks === 0) {
+            const assumedOperational = Boolean(
+              serviceStartedDate &&
+                date >= serviceStartedDate &&
+                date <= todayUtcIso &&
+                dayIncidents.length === 0,
+            );
+            return {
+              date,
+              totalChecks: 0,
+              successfulChecks: 0,
+              degradedChecks: 0,
+              failedChecks: 0,
+              downtimeSeconds: 0,
+              uptimePercent: assumedOperational ? 100 : null,
+              avgResponseTimeMs: null,
+              p95ResponseTimeMs: null,
+              incidentTitles: titles,
+              incidents: dayIncidents,
+            };
+          }
+
           return {
             date,
-            totalChecks: 0,
-            successfulChecks: 0,
-            degradedChecks: 0,
-            failedChecks: 0,
-            downtimeSeconds: 0,
-            uptimePercent: assumedOperational ? 100 : null,
-            avgResponseTimeMs: null,
-            p95ResponseTimeMs: null,
+            totalChecks: stat.totalChecks,
+            successfulChecks: stat.successfulChecks,
+            degradedChecks: stat.degradedChecks,
+            failedChecks: stat.failedChecks,
+            downtimeSeconds: stat.downtimeSeconds,
+            uptimePercent: computeDayUptimePercent(stat.totalChecks, stat.failedChecks),
+            avgResponseTimeMs: stat.avgResponseTimeMs,
+            p95ResponseTimeMs: stat.p95ResponseTimeMs,
             incidentTitles: titles,
             incidents: dayIncidents,
           };
-        }
-
-        return {
-          date,
-          totalChecks: stat.totalChecks,
-          successfulChecks: stat.successfulChecks,
-          degradedChecks: stat.degradedChecks,
-          failedChecks: stat.failedChecks,
-          downtimeSeconds: stat.downtimeSeconds,
-          uptimePercent: computeDayUptimePercent(stat.totalChecks, stat.failedChecks),
-          avgResponseTimeMs: stat.avgResponseTimeMs,
-          p95ResponseTimeMs: stat.p95ResponseTimeMs,
-          incidentTitles: titles,
-          incidents: dayIncidents,
-        };
-      });
+        });
+      }
 
       const nonFutureBars = dailyBars.filter((b) => b.date <= todayUtcIso);
       return {

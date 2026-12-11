@@ -19,6 +19,7 @@ import {
   SUBSCRIBER_TYPES,
   TIME_FORMAT_OPTIONS,
   UPDATE_CHANNEL_TYPES,
+  UPTIME_DATA_SOURCES,
 } from './constants.js';
 
 export const setupSchema = z.object({
@@ -108,6 +109,18 @@ export const createMonitorSchema = z.object({
 
 export const updateMonitorSchema = createMonitorSchema.partial();
 
+export const bulkMonitorActionSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1, 'Select at least one monitor').max(200),
+  action: z.enum(['check', 'pause', 'resume', 'delete', 'update']),
+  payload: z
+    .object({
+      autoIncident: z.boolean().optional(),
+      alertChannelIds: z.array(z.string().min(1)).nullable().optional(),
+      intervalSeconds: z.coerce.number().int().min(10).max(86400).optional(),
+    })
+    .optional(),
+});
+
 export const createStatusPageSchema = z.object({
   name: z.string().trim().min(1, 'Name is required').max(120),
   slug: z
@@ -150,6 +163,7 @@ export const createStatusPageSchema = z.object({
     .union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)])
     .optional()
     .default(2),
+  uptimeDataSource: z.enum(UPTIME_DATA_SOURCES).optional().default('monitor_checks'),
   recentNoticesDays: z
     .union([z.literal(7), z.literal(14), z.literal(30), z.literal(90)])
     .optional()
@@ -245,6 +259,18 @@ export const updateIncidentUpdateSchema = z.object({
   createdAt: z.coerce.number().int().positive().optional(),
 });
 
+export const bulkIncidentActionSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1, 'Select at least one incident').max(200),
+  action: z.enum(['resolve', 'update', 'delete']),
+  payload: z
+    .object({
+      status: z.enum(INCIDENT_STATUSES).optional(),
+      impact: z.enum(INCIDENT_IMPACTS).optional(),
+      message: z.string().trim().max(4000).optional(),
+    })
+    .optional(),
+});
+
 export const createMaintenanceSchema = z.object({
   statusPageId: z.string().min(1, 'Status page is required'),
   title: z.string().trim().min(2, 'Title is required').max(200),
@@ -257,6 +283,17 @@ export const createMaintenanceSchema = z.object({
 });
 
 export const updateMaintenanceSchema = createMaintenanceSchema.partial();
+
+export const bulkMaintenanceActionSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1, 'Select at least one maintenance window').max(200),
+  action: z.enum(['complete', 'update', 'delete']),
+  payload: z
+    .object({
+      status: z.enum(MAINTENANCE_STATUSES).optional(),
+      suppressAlerts: z.boolean().optional(),
+    })
+    .optional(),
+});
 
 export const createAlertChannelSchema = z.object({
   name: z.string().trim().min(1, 'Channel name is required').max(120),

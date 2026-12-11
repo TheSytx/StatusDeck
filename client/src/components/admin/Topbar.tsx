@@ -118,6 +118,7 @@ export function Topbar({
 
   const isDashboard = location.pathname === '/';
   const isMonitors = location.pathname === '/monitors';
+  const isAgents = location.pathname.startsWith('/agents');
   const isStatusPages = location.pathname.startsWith('/status-pages');
   const isAlertChannels = location.pathname === '/alert-channels';
   const isSettings = location.pathname.startsWith('/settings');
@@ -131,6 +132,7 @@ export function Topbar({
   const pageHasBodyPrimaryCta =
     (isDashboard && !hasMonitors) ||
     (isMonitors && !hasMonitors) ||
+    isAgents ||
     isStatusPages ||
     isAlertChannels ||
     isSettings ||

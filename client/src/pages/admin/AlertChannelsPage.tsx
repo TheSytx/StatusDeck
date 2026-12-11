@@ -342,9 +342,10 @@ export function AlertChannelsPage() {
                     variant="ghost"
                     size="icon-sm"
                     aria-label="Delete alert channel"
+                    className="text-zinc-500 hover:text-[#ef4444]"
                     onClick={() => setDeleteTarget(ch)}
                   >
-                    <Trash2 className="h-3.5 w-3.5 text-zinc-500 hover:text-[#ef4444]" />
+                    <Trash2 className="h-3.5 w-3.5" />
                   </Button>
                 </div>
               </div>

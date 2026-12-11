@@ -22,6 +22,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   BellRing,
+  Check,
   CheckCircle2,
   Cloud,
   Copy,
@@ -45,6 +46,7 @@ import {
 import {
   DEFAULT_UPDATE_CHANNELS,
   STATUS_PAGE_THEME_OPTIONS,
+  UPTIME_DATA_SOURCE_OPTIONS,
   type DateFormatOption,
   type DomainConfigSummary,
   type DomainProvider,
@@ -59,6 +61,7 @@ import {
   type StatusPageTheme,
   type TimeFormatOption,
   type UpdateChannelType,
+  type UptimeDataSource,
   type UptimeDecimals,
 } from '@statusdeck/shared';
 import { apiRequest } from '@/lib/api';
@@ -105,6 +108,7 @@ interface PageDetail {
   allowThemeToggle: boolean;
   uptimeDays: 30 | 60 | 90;
   uptimeDecimals: UptimeDecimals;
+  uptimeDataSource: UptimeDataSource;
   recentNoticesDays: RecentNoticesDays;
   historyDepth: HistoryDepth;
   serviceStartedDate: string | null;
@@ -137,6 +141,7 @@ function normalizePageDetail(sp: PageDetail): PageDetail {
     allowThemeToggle: Boolean(sp.allowThemeToggle),
     uptimeDays: (sp.uptimeDays ?? 90) as 30 | 60 | 90,
     uptimeDecimals: (sp.uptimeDecimals ?? 2) as UptimeDecimals,
+    uptimeDataSource: sp.uptimeDataSource === 'incidents_only' ? 'incidents_only' : 'monitor_checks',
     recentNoticesDays: (sp.recentNoticesDays ?? 7) as RecentNoticesDays,
     historyDepth: (sp.historyDepth || 'all') as HistoryDepth,
     serviceStartedDate: sp.serviceStartedDate || null,
@@ -171,6 +176,7 @@ function serializePageSnapshot(p: PageDetail): string {
     allowThemeToggle: Boolean(p.allowThemeToggle),
     uptimeDays: Number(p.uptimeDays ?? 90),
     uptimeDecimals: Number(p.uptimeDecimals ?? 2),
+    uptimeDataSource: p.uptimeDataSource === 'incidents_only' ? 'incidents_only' : 'monitor_checks',
     recentNoticesDays: Number(p.recentNoticesDays ?? 7),
     historyDepth: p.historyDepth || 'all',
     serviceStartedDate: p.serviceStartedDate || null,
@@ -272,8 +278,14 @@ function SortableComponentItem({
         <Button variant="ghost" size="icon-sm" aria-label="Edit component" onClick={onEdit}>
           <Pencil className="h-3.5 w-3.5" />
         </Button>
-        <Button variant="ghost" size="icon-sm" aria-label="Delete component" onClick={onDelete}>
-          <Trash2 className="h-3.5 w-3.5 text-zinc-500 hover:text-[#ef4444]" />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Delete component"
+          className="text-zinc-500 hover:text-[#ef4444]"
+          onClick={onDelete}
+        >
+          <Trash2 className="h-3.5 w-3.5" />
         </Button>
       </div>
     </div>
@@ -345,8 +357,14 @@ function SortableGroupCard({
           <Button variant="ghost" size="icon-sm" aria-label="Edit group" onClick={onEditGroup}>
             <Pencil className="h-3.5 w-3.5" />
           </Button>
-          <Button variant="ghost" size="icon-sm" aria-label="Delete group" onClick={onDeleteGroup}>
-            <Trash2 className="h-3.5 w-3.5 text-zinc-500 hover:text-[#ef4444]" />
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Delete group"
+            className="text-zinc-500 hover:text-[#ef4444]"
+            onClick={onDeleteGroup}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
           </Button>
         </div>
       </div>
@@ -454,6 +472,8 @@ export function StatusPageDetailPage() {
     id: string;
     name: string;
   } | null>(null);
+  const [deleteAutoIncidents, setDeleteAutoIncidents] = useState(false);
+  const [deletingItem, setDeletingItem] = useState(false);
 
   const isDirty = useMemo(() => {
     if (!form || !savedSnapshot) return false;
@@ -565,6 +585,7 @@ export function StatusPageDetailPage() {
           allowThemeToggle: form.allowThemeToggle,
           uptimeDays: form.uptimeDays,
           uptimeDecimals: form.uptimeDecimals,
+          uptimeDataSource: form.uptimeDataSource,
           recentNoticesDays: form.recentNoticesDays,
           historyDepth: form.historyDepth,
           serviceStartedDate: form.serviceStartedDate || null,
@@ -755,19 +776,45 @@ export function StatusPageDetailPage() {
     }
   };
 
+  const openDeleteConfirm = (target: { kind: 'group' | 'component'; id: string; name: string }) => {
+    setDeleteAutoIncidents(false);
+    setDeleteConfirm(target);
+  };
+
   const handleConfirmDelete = async () => {
     if (!id || !deleteConfirm) return;
+    setDeletingItem(true);
     try {
       const path =
         deleteConfirm.kind === 'group'
           ? `/api/status-pages/${id}/groups/${deleteConfirm.id}`
-          : `/api/status-pages/${id}/components/${deleteConfirm.id}`;
-      await apiRequest(path, { method: 'DELETE' });
-      await queryClient.invalidateQueries({ queryKey: ['status-page', id] });
+          : `/api/status-pages/${id}/components/${deleteConfirm.id}${
+              deleteAutoIncidents ? '?deleteAutoIncidents=true' : ''
+            }`;
+      const res = await apiRequest<{ ok: boolean; deletedAutoIncidents?: number }>(path, {
+        method: 'DELETE',
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['status-page', id] }),
+        ...(deleteConfirm.kind === 'component'
+          ? [queryClient.invalidateQueries({ queryKey: ['incidents'] })]
+          : []),
+      ]);
+      const cleaned = res.deletedAutoIncidents ?? 0;
+      const wasComponent = deleteConfirm.kind === 'component';
       setDeleteConfirm(null);
-      notify.success('Item deleted');
+      setDeleteAutoIncidents(false);
+      if (wasComponent && cleaned > 0) {
+        notify.success(
+          `Component deleted (${cleaned} auto-detected incident${cleaned === 1 ? '' : 's'} cleaned up)`,
+        );
+      } else {
+        notify.success(wasComponent ? 'Component deleted' : 'Group deleted');
+      }
     } catch (err) {
       notify.error(err instanceof Error ? err.message : 'Delete failed');
+    } finally {
+      setDeletingItem(false);
     }
   };
 
@@ -1539,6 +1586,30 @@ export function StatusPageDetailPage() {
               </div>
 
               <div className="space-y-1.5">
+                <Label>Uptime Data Source</Label>
+                <Select
+                  value={form.uptimeDataSource ?? 'monitor_checks'}
+                  onValueChange={(v) =>
+                    setForm({ ...form, uptimeDataSource: v as UptimeDataSource })
+                  }
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {UPTIME_DATA_SOURCE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-[11px] leading-relaxed text-zinc-500">
+                  Choose whether public uptime bars and percentages reflect raw monitor checks or only published incidents.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
                 <Label>Recent Notices</Label>
                 <Select
                   value={String(form.recentNoticesDays ?? 7)}
@@ -1713,11 +1784,11 @@ export function StatusPageDetailPage() {
                           sensors={sensors}
                           onEditGroup={() => openEditGroup(g)}
                           onDeleteGroup={() =>
-                            setDeleteConfirm({ kind: 'group', id: g.id, name: g.name })
+                            openDeleteConfirm({ kind: 'group', id: g.id, name: g.name })
                           }
                           onEditComponent={openEditComponent}
                           onDeleteComponent={(c) =>
-                            setDeleteConfirm({ kind: 'component', id: c.id, name: c.name })
+                            openDeleteConfirm({ kind: 'component', id: c.id, name: c.name })
                           }
                           onReorderComponents={(ordered) => void persistComponentOrder(ordered)}
                         />
@@ -1753,7 +1824,7 @@ export function StatusPageDetailPage() {
                             }
                             onEdit={() => openEditComponent(c)}
                             onDelete={() =>
-                              setDeleteConfirm({ kind: 'component', id: c.id, name: c.name })
+                              openDeleteConfirm({ kind: 'component', id: c.id, name: c.name })
                             }
                           />
                         ))}
@@ -2019,12 +2090,46 @@ export function StatusPageDetailPage() {
 
       <ConfirmDialog
         open={Boolean(deleteConfirm)}
-        onOpenChange={(o) => !o && setDeleteConfirm(null)}
+        onOpenChange={(o) => {
+          if (!o) {
+            setDeleteConfirm(null);
+            setDeleteAutoIncidents(false);
+          }
+        }}
         title={`Delete ${deleteConfirm?.kind === 'group' ? 'Group' : 'Component'}`}
         description={`Remove "${deleteConfirm?.name}" from this status page?`}
         confirmLabel="Delete"
+        loading={deletingItem}
         onConfirm={handleConfirmDelete}
-      />
+      >
+        {deleteConfirm?.kind === 'component' && (
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={deleteAutoIncidents}
+            onClick={() => setDeleteAutoIncidents((v) => !v)}
+            className="flex w-full items-start gap-3 rounded-md border border-[#222226] bg-[#09090b] p-3 text-left transition-colors hover:border-zinc-700"
+          >
+            <span
+              className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                deleteAutoIncidents
+                  ? 'border-[#05d7a0] bg-[#05d7a0] text-[#09090b]'
+                  : 'border-[#33333a] bg-[#111113] text-transparent'
+              }`}
+            >
+              <Check className="h-3 w-3 stroke-[3]" />
+            </span>
+            <span className="min-w-0 flex-1 space-y-0.5">
+              <span className="block text-xs font-medium text-zinc-200">
+                Also delete auto-detected incidents linked exclusively to this component
+              </span>
+              <span className="block text-[11px] leading-relaxed text-zinc-500">
+                Manual incidents and incidents affecting multiple components are always preserved.
+              </span>
+            </span>
+          </button>
+        )}
+      </ConfirmDialog>
 
       <UnsavedChangesBar
         isDirty={isDirty}

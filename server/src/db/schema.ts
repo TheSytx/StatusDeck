@@ -124,6 +124,7 @@ export const statusPages = sqliteTable('status_pages', {
   allowThemeToggle: integer('allow_theme_toggle', { mode: 'boolean' }).notNull().default(true),
   uptimeDays: integer('uptime_days').notNull().default(90),
   uptimeDecimals: integer('uptime_decimals').notNull().default(2),
+  uptimeDataSource: text('uptime_data_source').notNull().default('monitor_checks'),
   recentNoticesDays: integer('recent_notices_days').notNull().default(7),
   historyDepth: text('history_depth').notNull().default('all'),
   serviceStartedDate: text('service_started_date'),

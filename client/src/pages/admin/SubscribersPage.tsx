@@ -115,8 +115,13 @@ export function SubscribersPage() {
                       {formatDateTime(sub.createdAt)}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <Button variant="ghost" size="icon" onClick={() => setDeleteTarget(sub)}>
-                        <Trash2 className="h-4 w-4 text-zinc-500 hover:text-[#ef4444]" />
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="text-zinc-500 hover:text-[#ef4444]"
+                        onClick={() => setDeleteTarget(sub)}
+                      >
+                        <Trash2 className="h-4 w-4" />
                       </Button>
                     </td>
                   </tr>

@@ -1,7 +1,8 @@
 import { Router } from 'express';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   addIncidentUpdateSchema,
+  bulkIncidentActionSchema,
   createIncidentSchema,
   updateIncidentSchema,
   updateIncidentUpdateSchema,
@@ -25,8 +26,8 @@ incidentsRouter.use(requireAuth);
 
 incidentsRouter.get('/', async (_req, res) => {
   const [incRows, updates, links, pages, components] = await Promise.all([
-    db.select().from(incidents).orderBy(desc(incidents.startedAt)),
-    db.select().from(incidentUpdates).orderBy(desc(incidentUpdates.createdAt)),
+    db.select().from(incidents).orderBy(desc(incidents.startedAt), sql`rowid DESC`),
+    db.select().from(incidentUpdates).orderBy(desc(incidentUpdates.createdAt), sql`rowid DESC`),
     db.select().from(incidentComponents),
     db.select().from(statusPages),
     db.select().from(statusPageComponents),
@@ -128,6 +129,129 @@ incidentsRouter.post('/', validateBody(createIncidentSchema), async (req, res) =
   res.status(201).json({ id });
 });
 
+incidentsRouter.post('/bulk', validateBody(bulkIncidentActionSchema), async (req, res) => {
+  const { ids, action, payload } = req.body as {
+    ids: string[];
+    action: 'resolve' | 'update' | 'delete';
+    payload?: {
+      status?: 'investigating' | 'identified' | 'monitoring' | 'resolved';
+      impact?: 'minor' | 'major' | 'critical';
+      message?: string;
+    };
+  };
+
+  const uniqueIds = Array.from(new Set(ids));
+  const targetIncidents = await db
+    .select()
+    .from(incidents)
+    .where(inArray(incidents.id, uniqueIds));
+
+  if (targetIncidents.length === 0) {
+    res.status(404).json({ error: 'No matching incidents found' });
+    return;
+  }
+
+  const targetIds = targetIncidents.map((i) => i.id);
+  const now = Date.now();
+
+  if (action === 'resolve') {
+    const openIncidents = targetIncidents.filter((inc) => inc.status !== 'resolved');
+    const skipped = targetIncidents.length - openIncidents.length;
+    const msg = payload?.message?.trim() || 'Incident resolved.';
+
+    for (const inc of openIncidents) {
+      const resolvedAt = Math.max(inc.startedAt, now);
+      const downtimeSeconds = Math.max(0, Math.round((resolvedAt - inc.startedAt) / 1000));
+      await db
+        .update(incidents)
+        .set({
+          status: 'resolved',
+          resolvedAt,
+          downtimeSeconds,
+          updatedAt: now,
+        })
+        .where(eq(incidents.id, inc.id));
+
+      await db.insert(incidentUpdates).values({
+        id: generateId('upd'),
+        incidentId: inc.id,
+        status: 'resolved',
+        message: msg,
+        createdAt: resolvedAt,
+      });
+    }
+
+    sseHub.broadcast('incident.updated', {
+      bulk: true,
+      action: 'resolve',
+      ids: openIncidents.map((i) => i.id),
+    });
+
+    res.json({ ok: true, action, affected: openIncidents.length, skipped });
+    return;
+  }
+
+  if (action === 'update') {
+    const hasStatus = payload?.status !== undefined;
+    const hasImpact = payload?.impact !== undefined;
+    const trimmedMessage = payload?.message?.trim() || '';
+
+    if (!hasStatus && !hasImpact && !trimmedMessage) {
+      res.status(400).json({ error: 'Provide at least one field to update' });
+      return;
+    }
+
+    for (const inc of targetIncidents) {
+      const nextStatus = payload?.status ?? inc.status;
+      const isResolved = nextStatus === 'resolved';
+      const nextResolvedAt = isResolved ? (inc.resolvedAt ?? Math.max(inc.startedAt, now)) : null;
+      const nextDowntimeSeconds =
+        nextResolvedAt !== null
+          ? Math.max(0, Math.round((nextResolvedAt - inc.startedAt) / 1000))
+          : null;
+
+      await db
+        .update(incidents)
+        .set({
+          ...(hasStatus ? { status: nextStatus, resolvedAt: nextResolvedAt, downtimeSeconds: nextDowntimeSeconds } : {}),
+          ...(hasImpact ? { impact: payload!.impact } : {}),
+          updatedAt: now,
+        })
+        .where(eq(incidents.id, inc.id));
+
+      if (trimmedMessage) {
+        await db.insert(incidentUpdates).values({
+          id: generateId('upd'),
+          incidentId: inc.id,
+          status: nextStatus,
+          message: trimmedMessage,
+          createdAt: now,
+        });
+      }
+    }
+
+    sseHub.broadcast('incident.updated', {
+      bulk: true,
+      action: 'update',
+      ids: targetIds,
+    });
+
+    res.json({ ok: true, action, affected: targetIds.length, skipped: 0 });
+    return;
+  }
+
+  // action === 'delete'
+  await db.delete(incidents).where(inArray(incidents.id, targetIds));
+
+  sseHub.broadcast('incident.updated', {
+    bulk: true,
+    action: 'delete',
+    ids: targetIds,
+  });
+
+  res.json({ ok: true, action, affected: targetIds.length, skipped: 0 });
+});
+
 incidentsRouter.post(
   '/:id/updates',
   validateBody(addIncidentUpdateSchema),
@@ -155,12 +279,12 @@ incidentsRouter.post(
       createdAt: effectiveTs,
     });
 
-    // Recompute incident status / bounds from chronologically ordered updates (createdAt DESC)
+    // Recompute incident status / bounds from chronologically ordered updates (createdAt DESC, rowid DESC)
     const allUpdates = await db
       .select()
       .from(incidentUpdates)
       .where(eq(incidentUpdates.incidentId, id))
-      .orderBy(desc(incidentUpdates.createdAt));
+      .orderBy(desc(incidentUpdates.createdAt), sql`rowid DESC`);
 
     const newest = allUpdates[0];
     const effectiveStatus = newest ? newest.status : status;
@@ -325,7 +449,7 @@ incidentsRouter.patch(
       .select()
       .from(incidentUpdates)
       .where(eq(incidentUpdates.incidentId, id))
-      .orderBy(desc(incidentUpdates.createdAt));
+      .orderBy(desc(incidentUpdates.createdAt), sql`rowid DESC`);
     const prevEarliestId = beforeUpdates[beforeUpdates.length - 1]?.id;
 
     await db
@@ -337,12 +461,12 @@ incidentsRouter.patch(
       })
       .where(eq(incidentUpdates.id, updateId));
 
-    // Re-query ordered updates (createdAt DESC) and keep incident status, bounds & duration in sync
+    // Re-query ordered updates (createdAt DESC, rowid DESC) and keep incident status, bounds & duration in sync
     const afterUpdates = await db
       .select()
       .from(incidentUpdates)
       .where(eq(incidentUpdates.incidentId, id))
-      .orderBy(desc(incidentUpdates.createdAt));
+      .orderBy(desc(incidentUpdates.createdAt), sql`rowid DESC`);
 
     const newest = afterUpdates[0];
     const earliest = afterUpdates[afterUpdates.length - 1];
@@ -400,7 +524,7 @@ incidentsRouter.delete('/:id/updates/:updateId', async (req, res) => {
     .select()
     .from(incidentUpdates)
     .where(eq(incidentUpdates.incidentId, id))
-    .orderBy(desc(incidentUpdates.createdAt));
+    .orderBy(desc(incidentUpdates.createdAt), sql`rowid DESC`);
 
   if (allUpdates.length <= 1) {
     res.status(400).json({ error: 'An incident must have at least one timeline update' });

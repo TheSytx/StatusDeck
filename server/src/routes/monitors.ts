@@ -1,7 +1,8 @@
 import { Router } from 'express';
-import { and, desc, eq, gte } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray } from 'drizzle-orm';
 import {
   ACTIVE_MONITOR_TYPES,
+  bulkMonitorActionSchema,
   createMonitorSchema,
   updateMonitorSchema,
   type MonitorConfigInput,
@@ -16,6 +17,7 @@ import {
   monitors,
 } from '../db/schema.js';
 import { decryptJson, encryptJson, generateId, generateToken } from '../lib/crypto.js';
+import { sseHub } from '../lib/sse.js';
 import { requireAuth } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { monitorEngine } from '../services/monitor-engine.js';
@@ -216,6 +218,143 @@ monitorsRouter.post('/check-all', async (_req, res) => {
   const checkable = rows.filter((m) => !m.paused && ACTIVE_TYPE_SET.has(m.type));
   await Promise.allSettled(checkable.map((m) => monitorEngine.triggerCheckNow(m.id)));
   res.json({ checkedCount: checkable.length });
+});
+
+monitorsRouter.post('/bulk', validateBody(bulkMonitorActionSchema), async (req, res) => {
+  const { ids, action, payload } = req.body as {
+    ids: string[];
+    action: 'check' | 'pause' | 'resume' | 'delete' | 'update';
+    payload?: {
+      autoIncident?: boolean;
+      alertChannelIds?: string[] | null;
+      intervalSeconds?: number;
+    };
+  };
+
+  const uniqueIds = Array.from(new Set(ids));
+  const targetMonitors = await db
+    .select()
+    .from(monitors)
+    .where(inArray(monitors.id, uniqueIds));
+
+  if (targetMonitors.length === 0) {
+    res.status(404).json({ error: 'No matching monitors found' });
+    return;
+  }
+
+  const targetIds = targetMonitors.map((m) => m.id);
+  const now = Date.now();
+
+  if (action === 'check') {
+    const checkable = targetMonitors.filter(
+      (m) => !m.paused && ACTIVE_TYPE_SET.has(m.type),
+    );
+    const skipped = targetMonitors.length - checkable.length;
+    await Promise.allSettled(checkable.map((m) => monitorEngine.triggerCheckNow(m.id)));
+    sseHub.broadcast('monitor.status', {
+      bulk: true,
+      action: 'check',
+      ids: checkable.map((m) => m.id),
+    });
+    res.json({ ok: true, action, affected: checkable.length, skipped });
+    return;
+  }
+
+  if (action === 'pause' || action === 'resume') {
+    const nextPaused = action === 'pause';
+    await db
+      .update(monitors)
+      .set({ paused: nextPaused, updatedAt: now })
+      .where(inArray(monitors.id, targetIds));
+
+    for (const m of targetMonitors) {
+      await monitorEngine.reloadMonitor(m.id);
+    }
+
+    sseHub.broadcast('monitor.status', {
+      bulk: true,
+      action,
+      ids: targetIds,
+      paused: nextPaused,
+    });
+    res.json({ ok: true, action, affected: targetIds.length, skipped: 0 });
+    return;
+  }
+
+  if (action === 'update') {
+    const hasAutoIncident = payload?.autoIncident !== undefined;
+    const hasChannels = payload?.alertChannelIds !== undefined;
+    const hasInterval = payload?.intervalSeconds !== undefined;
+
+    if (!hasAutoIncident && !hasChannels && !hasInterval) {
+      res.status(400).json({ error: 'Provide at least one field to update' });
+      return;
+    }
+
+    let skipped = 0;
+    for (const m of targetMonitors) {
+      const isAgentMonitor = m.type === 'agent_docker' || m.type === 'agent_systemd';
+      const updateSet: Record<string, unknown> = { updatedAt: now };
+      if (hasAutoIncident) {
+        updateSet.autoIncident = payload!.autoIncident;
+      }
+      if (hasInterval) {
+        if (isAgentMonitor) {
+          skipped++;
+        } else {
+          updateSet.intervalSeconds = payload!.intervalSeconds;
+        }
+      }
+
+      if (Object.keys(updateSet).length > 1) {
+        await db.update(monitors).set(updateSet).where(eq(monitors.id, m.id));
+      }
+
+      if (hasChannels) {
+        await db.delete(monitorAlertChannels).where(eq(monitorAlertChannels.monitorId, m.id));
+        if (Array.isArray(payload!.alertChannelIds) && payload!.alertChannelIds.length > 0) {
+          for (const channelId of payload!.alertChannelIds) {
+            await db
+              .insert(monitorAlertChannels)
+              .values({ monitorId: m.id, alertChannelId: channelId })
+              .onConflictDoNothing();
+          }
+        }
+      }
+
+      await monitorEngine.reloadMonitor(m.id);
+    }
+
+    sseHub.broadcast('monitor.status', {
+      bulk: true,
+      action: 'update',
+      ids: targetIds,
+    });
+    res.json({ ok: true, action, affected: targetIds.length, skipped });
+    return;
+  }
+
+  // action === 'delete'
+  const touchedAgentIds = new Set<string>();
+  for (const m of targetMonitors) {
+    monitorEngine.unscheduleMonitor(m.id);
+    if ((m.type === 'agent_docker' || m.type === 'agent_systemd') && m.host) {
+      touchedAgentIds.add(m.host);
+    }
+  }
+
+  await db.delete(monitors).where(inArray(monitors.id, targetIds));
+
+  sseHub.broadcast('monitor.status', {
+    bulk: true,
+    action: 'delete',
+    ids: targetIds,
+  });
+  for (const agentId of touchedAgentIds) {
+    sseHub.broadcast('agent.status', { agentId, bulkDelete: true });
+  }
+
+  res.json({ ok: true, action, affected: targetIds.length, skipped: 0 });
 });
 
 monitorsRouter.get('/:id', async (req, res) => {

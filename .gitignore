@@ -10,6 +10,7 @@ client/dist/
 
 # Local data & secrets
 data/
+uploads/
 .env
 .env.*
 !.env.example

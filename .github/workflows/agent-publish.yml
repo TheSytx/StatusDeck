@@ -2,11 +2,8 @@ name: Publish Multi-Arch Agent Image
 
 on:
   push:
-    branches: ["main"]
-    tags: ["v*.*.*"]
-    paths:
-      - "agent/**"
-      - ".github/workflows/agent-publish.yml"
+    tags:
+      - "v*"
   workflow_dispatch:
 
 env:
@@ -43,10 +40,14 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=ref,event=branch
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')) || github.event_name == 'workflow_dispatch' }}
+          labels: |
+            org.opencontainers.image.title=StatusDeck Agent
+            org.opencontainers.image.description=Ultra-lightweight Go agent for remote Docker and systemd service auto-discovery in StatusDeck
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=Apache-2.0
 
       - name: Build and push multi-arch agent image
         uses: docker/build-push-action@v6

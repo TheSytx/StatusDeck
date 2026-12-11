@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
 import type { DnsRecordType, HttpMethod, MonitorSummary, MonitorType } from '@statusdeck/shared';
@@ -257,17 +258,24 @@ export function MonitorFormDialog({
     if (!isValid) return;
     setSubmitting(true);
     try {
-      const payload: Record<string, unknown> = {
-        name: name.trim(),
-        type,
-        intervalSeconds: Number(intervalSeconds) || 60,
-        timeoutMs: Number(timeoutMs) || 10000,
-        retryCount: Number(retryCount) || 3,
-        retryIntervalSeconds: Number(retryIntervalSeconds) || 10,
-        degradedThresholdMs: degradedThresholdMs ? Number(degradedThresholdMs) : null,
-        autoIncident,
-        alertChannelIds: selectedChannels,
-      };
+      const isAgentMonitor = type === 'agent_docker' || type === 'agent_systemd';
+      const payload: Record<string, unknown> = isAgentMonitor
+        ? {
+            name: name.trim(),
+            autoIncident,
+            alertChannelIds: selectedChannels,
+          }
+        : {
+            name: name.trim(),
+            type,
+            intervalSeconds: Number(intervalSeconds) || 60,
+            timeoutMs: Number(timeoutMs) || 10000,
+            retryCount: Number(retryCount) || 3,
+            retryIntervalSeconds: Number(retryIntervalSeconds) || 10,
+            degradedThresholdMs: degradedThresholdMs ? Number(degradedThresholdMs) : null,
+            autoIncident,
+            alertChannelIds: selectedChannels,
+          };
 
       if (type === 'http') {
         payload.url = normalizeTargetUrl(url);
@@ -362,6 +370,7 @@ export function MonitorFormDialog({
     }
   };
 
+  const isAgentType = type === 'agent_docker' || type === 'agent_systemd';
   const isDbType = DB_TYPES.includes(type);
   const supportsQuery = type === 'postgres' || type === 'mysql' || type === 'mssql';
   const supportsDatabase = type === 'postgres' || type === 'mysql' || type === 'mongodb' || type === 'mssql';
@@ -400,29 +409,83 @@ export function MonitorFormDialog({
 
               <div className="space-y-1.5">
                 <Label>Monitor Type</Label>
-                <Select value={type} onValueChange={(v) => handleTypeChange(v as MonitorType)}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="http">HTTP / HTTPS</SelectItem>
-                    <SelectItem value="tcp">TCP Port</SelectItem>
-                    <SelectItem value="dns">DNS Record</SelectItem>
-                    <SelectItem value="ping">ICMP Ping</SelectItem>
-                    <SelectItem value="docker">Docker Container</SelectItem>
-                    <SelectItem value="postgres">PostgreSQL</SelectItem>
-                    <SelectItem value="mysql">MySQL / MariaDB</SelectItem>
-                    <SelectItem value="redis">Redis</SelectItem>
-                    <SelectItem value="mongodb">MongoDB</SelectItem>
-                    <SelectItem value="mssql">Microsoft SQL (MSSQL)</SelectItem>
-                    <SelectItem value="mqtt">MQTT Broker</SelectItem>
-                    <SelectItem value="grpc">gRPC Health Check</SelectItem>
-                    <SelectItem value="push">Push (Heartbeat)</SelectItem>
-                    <SelectItem value="webhook">Incoming Webhook</SelectItem>
-                  </SelectContent>
-                </Select>
+                {isAgentType ? (
+                  <div
+                    aria-disabled="true"
+                    className="flex h-9 w-full cursor-not-allowed select-none items-center justify-between rounded-md border border-[#222226] bg-[#09090b] px-3 text-xs text-zinc-300"
+                  >
+                    <span>
+                      {type === 'agent_docker' ? 'Agent Docker Container' : 'Agent systemd Service'}
+                    </span>
+                    <span className="rounded border border-[#222226] bg-[#111113] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+                      Locked
+                    </span>
+                  </div>
+                ) : (
+                  <Select value={type} onValueChange={(v) => handleTypeChange(v as MonitorType)}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="http">HTTP / HTTPS</SelectItem>
+                      <SelectItem value="tcp">TCP Port</SelectItem>
+                      <SelectItem value="dns">DNS Record</SelectItem>
+                      <SelectItem value="ping">ICMP Ping</SelectItem>
+                      <SelectItem value="docker">Docker Container</SelectItem>
+                      <SelectItem value="postgres">PostgreSQL</SelectItem>
+                      <SelectItem value="mysql">MySQL / MariaDB</SelectItem>
+                      <SelectItem value="redis">Redis</SelectItem>
+                      <SelectItem value="mongodb">MongoDB</SelectItem>
+                      <SelectItem value="mssql">Microsoft SQL (MSSQL)</SelectItem>
+                      <SelectItem value="mqtt">MQTT Broker</SelectItem>
+                      <SelectItem value="grpc">gRPC Health Check</SelectItem>
+                      <SelectItem value="push">Push (Heartbeat)</SelectItem>
+                      <SelectItem value="webhook">Incoming Webhook</SelectItem>
+                    </SelectContent>
+                  </Select>
+                )}
               </div>
             </div>
+
+            {isAgentType && (() => {
+              const agentId = editMonitor?.config?.agentId || editMonitor?.host || null;
+              const agentLabel = editMonitor?.config?.agentName || editMonitor?.host || 'Remote Agent';
+              const targetLabel =
+                editMonitor?.config?.serviceName ||
+                editMonitor?.config?.containerName ||
+                editMonitor?.name;
+              const agentHref = agentId ? `/agents/${agentId}` : '/agents';
+              return (
+                <div className="rounded-md border border-[#222226] bg-[#09090b] p-3.5 text-xs text-zinc-400">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Agent:{' '}
+                      <Link
+                        to={agentHref}
+                        onClick={() => onOpenChange(false)}
+                        className="font-mono text-[#05d7a0] hover:underline"
+                      >
+                        {agentLabel}
+                      </Link>
+                    </span>
+                    <span>
+                      Target: <code className="text-zinc-200">{targetLabel}</code>
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-[11px] text-zinc-500">
+                    Managed by your remote StatusDeck Agent. Polling interval and service discovery are controlled from the{' '}
+                    <Link
+                      to={agentHref}
+                      onClick={() => onOpenChange(false)}
+                      className="text-zinc-300 underline underline-offset-2 hover:text-[#05d7a0]"
+                    >
+                      Agents page
+                    </Link>
+                    .
+                  </p>
+                </div>
+              );
+            })()}
 
             {type === 'http' && (
               <div className="space-y-4 rounded-md border border-[#222226] bg-[#09090b] p-4">
@@ -562,9 +625,10 @@ export function MonitorFormDialog({
                         type="button"
                         variant="ghost"
                         size="icon"
+                        className="text-zinc-500 hover:text-[#ef4444]"
                         onClick={() => setHeaders((prev) => prev.filter((_, i) => i !== idx))}
                       >
-                        <Trash2 className="h-4 w-4 text-zinc-400" />
+                        <Trash2 className="h-4 w-4" />
                       </Button>
                     </div>
                   ))}
@@ -986,67 +1050,71 @@ export function MonitorFormDialog({
               </div>
             )}
 
-            {/* Timing & False-Positive Protection */}
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="space-y-1.5">
-                <Label htmlFor="mon-interval">Interval (sec)</Label>
-                <Input
-                  id="mon-interval"
-                  type="number"
-                  min={10}
-                  max={86400}
-                  value={intervalSeconds}
-                  onChange={(e) => setIntervalSeconds(e.target.value)}
-                />
+            {/* Timing & False-Positive Protection (hidden for agent-managed monitors) */}
+            {!isAgentType && (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="mon-interval">Interval (sec)</Label>
+                  <Input
+                    id="mon-interval"
+                    type="number"
+                    min={10}
+                    max={86400}
+                    value={intervalSeconds}
+                    onChange={(e) => setIntervalSeconds(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="mon-timeout">Timeout (ms)</Label>
+                  <Input
+                    id="mon-timeout"
+                    type="number"
+                    min={500}
+                    max={60000}
+                    value={timeoutMs}
+                    onChange={(e) => setTimeoutMs(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="mon-retries">Retries before Down</Label>
+                  <Input
+                    id="mon-retries"
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={retryCount}
+                    onChange={(e) => setRetryCount(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="mon-retry-int">Retry Delay (sec)</Label>
+                  <Input
+                    id="mon-retry-int"
+                    type="number"
+                    min={3}
+                    max={120}
+                    value={retryIntervalSeconds}
+                    onChange={(e) => setRetryIntervalSeconds(e.target.value)}
+                  />
+                </div>
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="mon-timeout">Timeout (ms)</Label>
-                <Input
-                  id="mon-timeout"
-                  type="number"
-                  min={500}
-                  max={60000}
-                  value={timeoutMs}
-                  onChange={(e) => setTimeoutMs(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="mon-retries">Retries before Down</Label>
-                <Input
-                  id="mon-retries"
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={retryCount}
-                  onChange={(e) => setRetryCount(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="mon-retry-int">Retry Delay (sec)</Label>
-                <Input
-                  id="mon-retry-int"
-                  type="number"
-                  min={3}
-                  max={120}
-                  value={retryIntervalSeconds}
-                  onChange={(e) => setRetryIntervalSeconds(e.target.value)}
-                />
-              </div>
-            </div>
+            )}
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="mon-degraded">Degraded Latency Threshold (ms, optional)</Label>
-                <Input
-                  id="mon-degraded"
-                  type="number"
-                  min={50}
-                  max={60000}
-                  value={degradedThresholdMs}
-                  onChange={(e) => setDegradedThresholdMs(e.target.value)}
-                  placeholder="e.g. 2000"
-                />
-              </div>
+            <div className={`grid grid-cols-1 gap-4 ${isAgentType ? '' : 'sm:grid-cols-2'}`}>
+              {!isAgentType && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="mon-degraded">Degraded Latency Threshold (ms, optional)</Label>
+                  <Input
+                    id="mon-degraded"
+                    type="number"
+                    min={50}
+                    max={60000}
+                    value={degradedThresholdMs}
+                    onChange={(e) => setDegradedThresholdMs(e.target.value)}
+                    placeholder="e.g. 2000"
+                  />
+                </div>
+              )}
               <FormToggleField
                 label="Auto-create Incidents"
                 checked={autoIncident}

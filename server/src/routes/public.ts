@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { createSubscriberSchema } from '@statusdeck/shared';
 import { db } from '../db/index.js';
 import {
@@ -85,7 +85,7 @@ publicApiRouter.get('/:slug/incidents/:incidentId', async (req, res) => {
       .select()
       .from(incidentUpdates)
       .where(eq(incidentUpdates.incidentId, incident.id))
-      .orderBy(desc(incidentUpdates.createdAt)),
+      .orderBy(desc(incidentUpdates.createdAt), sql`rowid DESC`),
     db
       .select()
       .from(incidentComponents)

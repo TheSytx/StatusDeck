@@ -1193,7 +1193,7 @@ export function PublicStatusPage({
             </div>
           )}
 
-          {/* Full-width centered bottom "Recent Incidents" button (borderless in Free mode, card in Boxed mode) */}
+          {/* Full-width centered bottom "Incident History" button (borderless in Free mode, card in Boxed mode) */}
           {!showHistory && (
             <div className="pt-2">
               <Link
@@ -1220,7 +1220,7 @@ export function PublicStatusPage({
                 )}
               >
                 <History className="h-4 w-4 shrink-0 text-zinc-400 group-hover:text-current" />
-                <span>{dict.incidents.recentTitle}</span>
+                <span>{dict.incidents.historyTitle}</span>
                 <ChevronRight
                   className={cn(
                     'h-4 w-4 shrink-0 transition-transform group-hover:translate-x-0.5',

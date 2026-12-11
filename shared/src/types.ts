@@ -20,6 +20,7 @@ import type {
   SUBSCRIBER_TYPES,
   TIME_FORMAT_OPTIONS,
   UPDATE_CHANNEL_TYPES,
+  UPTIME_DATA_SOURCES,
   UPTIME_DECIMALS_OPTIONS,
 } from './constants.js';
 
@@ -36,6 +37,7 @@ export type SubscriberType = (typeof SUBSCRIBER_TYPES)[number];
 export type UpdateChannelType = (typeof UPDATE_CHANNEL_TYPES)[number];
 export type StatusPageTheme = (typeof STATUS_PAGE_THEMES)[number];
 export type StatusPageLayoutStyle = (typeof STATUS_PAGE_LAYOUT_STYLES)[number];
+export type UptimeDataSource = (typeof UPTIME_DATA_SOURCES)[number];
 export type UptimeDecimals = (typeof UPTIME_DECIMALS_OPTIONS)[number];
 export type RecentNoticesDays = (typeof RECENT_NOTICES_DAYS_OPTIONS)[number];
 export type HistoryDepth = (typeof HISTORY_DEPTH_OPTIONS)[number];
@@ -57,6 +59,7 @@ export interface DailyIncidentEntry {
   id: string;
   title: string;
   status: IncidentStatus;
+  impact?: IncidentImpact;
   startedAt: number;
   resolvedAt: number | null;
   downtimeSeconds: number | null;
@@ -231,6 +234,7 @@ export interface PublicStatusPagePayload {
     allowThemeToggle: boolean;
     uptimeDays: 30 | 60 | 90;
     uptimeDecimals: UptimeDecimals;
+    uptimeDataSource: UptimeDataSource;
     recentNoticesDays: RecentNoticesDays;
     historyDepth: HistoryDepth;
     serviceStartedDate: string | null;
