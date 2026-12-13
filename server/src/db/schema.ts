@@ -19,11 +19,23 @@ export const users = sqliteTable('users', {
   updatedAt: integer('updated_at').notNull(),
 });
 
+export const monitorGroups = sqliteTable(
+  'monitor_groups',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [index('idx_monitor_groups_sort').on(table.sortOrder, table.createdAt)],
+);
+
 export const monitors = sqliteTable(
   'monitors',
   {
     id: text('id').primaryKey(),
     name: text('name').notNull(),
+    groupId: text('group_id').references(() => monitorGroups.id, { onDelete: 'set null' }),
     type: text('type').notNull(),
     url: text('url'),
     method: text('method').default('GET'),
@@ -61,7 +73,10 @@ export const monitors = sqliteTable(
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
-  (table) => [index('idx_monitors_status').on(table.status)],
+  (table) => [
+    index('idx_monitors_status').on(table.status),
+    index('idx_monitors_group').on(table.groupId),
+  ],
 );
 
 export const monitorChecks = sqliteTable(

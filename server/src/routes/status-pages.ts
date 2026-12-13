@@ -5,6 +5,7 @@ import {
   createComponentSchema,
   createStatusPageSchema,
   DEFAULT_UPDATE_CHANNELS,
+  reorderStatusPageComponentsSchema,
   reorderStatusPageItemsSchema,
   UPDATE_CHANNEL_TYPES,
   updateComponentGroupSchema,
@@ -308,6 +309,29 @@ statusPagesRouter.post('/:id/verify-domain', async (req, res) => {
   res.json(result);
 });
 
+function getNextTopLevelSortOrder(statusPageId: string): number {
+  const grpMax = sqlite
+    .prepare(
+      `SELECT COALESCE(MAX(sort_order), -1) AS maxSort FROM component_groups WHERE status_page_id = ?`,
+    )
+    .get(statusPageId) as { maxSort: number } | undefined;
+  const compMax = sqlite
+    .prepare(
+      `SELECT COALESCE(MAX(sort_order), -1) AS maxSort FROM status_page_components WHERE status_page_id = ? AND group_id IS NULL`,
+    )
+    .get(statusPageId) as { maxSort: number } | undefined;
+  return Math.max(grpMax?.maxSort ?? -1, compMax?.maxSort ?? -1) + 1;
+}
+
+function getNextGroupComponentSortOrder(statusPageId: string, groupId: string): number {
+  const row = sqlite
+    .prepare(
+      `SELECT COALESCE(MAX(sort_order), -1) AS maxSort FROM status_page_components WHERE status_page_id = ? AND group_id = ?`,
+    )
+    .get(statusPageId, groupId) as { maxSort: number } | undefined;
+  return (row?.maxSort ?? -1) + 1;
+}
+
 // Component Groups
 statusPagesRouter.post(
   '/:id/groups',
@@ -315,13 +339,17 @@ statusPagesRouter.post(
   async (req, res) => {
     const now = Date.now();
     const id = generateId('grp');
+    const sortOrder =
+      typeof req.body.sortOrder === 'number'
+        ? req.body.sortOrder
+        : getNextTopLevelSortOrder(req.params.id);
     await db.insert(componentGroups).values({
       id,
       statusPageId: req.params.id,
       name: req.body.name,
       description: req.body.description || null,
       collapsedByDefault: req.body.collapsedByDefault ?? true,
-      sortOrder: req.body.sortOrder ?? 0,
+      sortOrder,
       createdAt: now,
       updatedAt: now,
     });
@@ -358,9 +386,91 @@ statusPagesRouter.patch(
 );
 
 statusPagesRouter.delete('/:id/groups/:groupId', async (req, res) => {
-  await db.delete(componentGroups).where(eq(componentGroups.id, req.params.groupId));
+  const statusPageId = req.params.id;
+  const groupId = req.params.groupId;
+  const now = Date.now();
+
+  sqlite.transaction(() => {
+    const childComps = sqlite
+      .prepare(
+        `SELECT id FROM status_page_components WHERE status_page_id = ? AND group_id = ? ORDER BY sort_order ASC, created_at ASC`,
+      )
+      .all(statusPageId, groupId) as Array<{ id: string }>;
+
+    if (childComps.length > 0) {
+      let nextOrder = getNextTopLevelSortOrder(statusPageId);
+      const detachStmt = sqlite.prepare(
+        `UPDATE status_page_components SET group_id = NULL, sort_order = ?, updated_at = ? WHERE id = ? AND status_page_id = ?`,
+      );
+      for (const child of childComps) {
+        detachStmt.run(nextOrder++, now, child.id, statusPageId);
+      }
+    }
+
+    sqlite
+      .prepare(`DELETE FROM component_groups WHERE id = ? AND status_page_id = ?`)
+      .run(groupId, statusPageId);
+  })();
+
   res.json({ ok: true });
 });
+
+// Atomic unified top-level + cross-group reorder
+statusPagesRouter.put(
+  '/:id/components/reorder',
+  validateBody(reorderStatusPageComponentsSchema),
+  async (req, res) => {
+    const statusPageId = req.params.id;
+    const [page] = await db
+      .select({ id: statusPages.id })
+      .from(statusPages)
+      .where(eq(statusPages.id, statusPageId))
+      .limit(1);
+
+    if (!page) {
+      res.status(404).json({ error: 'Status page not found' });
+      return;
+    }
+
+    const items = req.body.items as Array<
+      | { type: 'group'; id: string; componentIds: string[] }
+      | { type: 'component'; id: string }
+    >;
+    const now = Date.now();
+
+    sqlite.transaction(() => {
+      const updateGroupStmt = sqlite.prepare(
+        `UPDATE component_groups SET sort_order = ?, updated_at = ? WHERE id = ? AND status_page_id = ?`,
+      );
+      const updateGroupedCompStmt = sqlite.prepare(
+        `UPDATE status_page_components SET group_id = ?, sort_order = ?, updated_at = ? WHERE id = ? AND status_page_id = ?`,
+      );
+      const updateStandaloneCompStmt = sqlite.prepare(
+        `UPDATE status_page_components SET group_id = NULL, sort_order = ?, updated_at = ? WHERE id = ? AND status_page_id = ?`,
+      );
+
+      for (let topIndex = 0; topIndex < items.length; topIndex++) {
+        const item = items[topIndex];
+        if (item.type === 'group') {
+          updateGroupStmt.run(topIndex, now, item.id, statusPageId);
+          for (let compIndex = 0; compIndex < item.componentIds.length; compIndex++) {
+            updateGroupedCompStmt.run(
+              item.id,
+              compIndex,
+              now,
+              item.componentIds[compIndex],
+              statusPageId,
+            );
+          }
+        } else {
+          updateStandaloneCompStmt.run(topIndex, now, item.id, statusPageId);
+        }
+      }
+    })();
+
+    res.json({ ok: true });
+  },
+);
 
 // Components
 statusPagesRouter.post(
@@ -369,15 +479,22 @@ statusPagesRouter.post(
   async (req, res) => {
     const now = Date.now();
     const id = generateId('cmp');
+    const groupId = req.body.groupId || null;
+    const sortOrder =
+      typeof req.body.sortOrder === 'number'
+        ? req.body.sortOrder
+        : groupId
+          ? getNextGroupComponentSortOrder(req.params.id, groupId)
+          : getNextTopLevelSortOrder(req.params.id);
     await db.insert(statusPageComponents).values({
       id,
       statusPageId: req.params.id,
-      groupId: req.body.groupId || null,
+      groupId,
       monitorId: req.body.monitorId || null,
       name: req.body.name,
       description: req.body.description || null,
       manualStatus: req.body.manualStatus || null,
-      sortOrder: req.body.sortOrder ?? 0,
+      sortOrder,
       createdAt: now,
       updatedAt: now,
     });
@@ -394,6 +511,17 @@ statusPagesRouter.patch(
   '/:id/components/:componentId',
   validateBody(updateComponentSchema),
   async (req, res) => {
+    const [existing] = await db
+      .select()
+      .from(statusPageComponents)
+      .where(eq(statusPageComponents.id, req.params.componentId))
+      .limit(1);
+
+    if (!existing) {
+      res.status(404).json({ error: 'Component not found' });
+      return;
+    }
+
     const updateData: Record<string, unknown> = { updatedAt: Date.now() };
     for (const f of [
       'groupId',
@@ -407,6 +535,17 @@ statusPagesRouter.patch(
         updateData[f] = req.body[f] === '' ? null : req.body[f];
       }
     }
+
+    // Keep unified/group sort order collision-free when moving between groups via Edit dialog
+    if (req.body.groupId !== undefined && req.body.sortOrder === undefined) {
+      const nextGroupId = (updateData.groupId as string | null) ?? null;
+      if (nextGroupId !== existing.groupId) {
+        updateData.sortOrder = nextGroupId
+          ? getNextGroupComponentSortOrder(req.params.id, nextGroupId)
+          : getNextTopLevelSortOrder(req.params.id);
+      }
+    }
+
     await db
       .update(statusPageComponents)
       .set(updateData)

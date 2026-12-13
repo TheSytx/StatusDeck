@@ -33,6 +33,9 @@ export function useAdminSSE(enabled: boolean): { connected: boolean } {
           }
           if (parsed.type === 'monitor.checked' || parsed.type === 'monitor.status') {
             void queryClient.invalidateQueries({ queryKey: ['monitors'] });
+            if (parsed.data?.groupDeleted) {
+              void queryClient.invalidateQueries({ queryKey: ['monitor-groups'] });
+            }
             const monitorId = parsed.data?.monitorId;
             if (typeof monitorId === 'string') {
               void queryClient.invalidateQueries({ queryKey: ['monitor', monitorId] });

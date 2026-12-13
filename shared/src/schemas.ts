@@ -79,8 +79,16 @@ export const monitorConfigSchema = z.object({
   agentName: z.string().trim().max(128).optional().nullable().or(z.literal('')),
 });
 
+export const createMonitorGroupSchema = z.object({
+  name: z.string().trim().min(1, 'Group name is required').max(120),
+  sortOrder: z.coerce.number().int().min(0).optional(),
+});
+
+export const updateMonitorGroupSchema = createMonitorGroupSchema.partial();
+
 export const createMonitorSchema = z.object({
   name: z.string().trim().min(1, 'Monitor name is required').max(120),
+  groupId: z.string().trim().min(1).optional().nullable().or(z.literal('')),
   type: z.enum(MONITOR_TYPES),
   url: z.string().trim().url('Valid URL is required').optional().nullable().or(z.literal('')),
   method: z.enum(HTTP_METHODS).optional().default('GET'),
@@ -117,6 +125,7 @@ export const bulkMonitorActionSchema = z.object({
       autoIncident: z.boolean().optional(),
       alertChannelIds: z.array(z.string().min(1)).nullable().optional(),
       intervalSeconds: z.coerce.number().int().min(10).max(86400).optional(),
+      groupId: z.string().min(1).nullable().optional(),
     })
     .optional(),
 });
@@ -198,7 +207,7 @@ export const createComponentGroupSchema = z.object({
   name: z.string().trim().min(1).max(120),
   description: z.string().trim().max(300).optional().nullable().or(z.literal('')),
   collapsedByDefault: z.boolean().optional().default(true),
-  sortOrder: z.coerce.number().int().min(0).optional().default(0),
+  sortOrder: z.coerce.number().int().min(0).optional(),
 });
 
 export const updateComponentGroupSchema = createComponentGroupSchema.partial();
@@ -209,7 +218,7 @@ export const createComponentSchema = z.object({
   name: z.string().trim().min(1).max(120),
   description: z.string().trim().max(300).optional().nullable().or(z.literal('')),
   manualStatus: z.enum(MONITOR_STATUSES).optional().nullable(),
-  sortOrder: z.coerce.number().int().min(0).optional().default(0),
+  sortOrder: z.coerce.number().int().min(0).optional(),
 });
 
 export const updateComponentSchema = createComponentSchema.partial();
@@ -226,6 +235,22 @@ export const reorderStatusPageItemsSchema = z.object({
     )
     .optional()
     .default([]),
+});
+
+export const reorderStatusPageComponentsSchema = z.object({
+  items: z.array(
+    z.discriminatedUnion('type', [
+      z.object({
+        type: z.literal('group'),
+        id: z.string().min(1),
+        componentIds: z.array(z.string().min(1)),
+      }),
+      z.object({
+        type: z.literal('component'),
+        id: z.string().min(1),
+      }),
+    ]),
+  ),
 });
 
 export const createIncidentSchema = z.object({

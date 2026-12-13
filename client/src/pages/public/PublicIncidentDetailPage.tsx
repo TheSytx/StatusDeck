@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Moon, Sun } from 'lucide-react';
 import {
@@ -12,7 +12,7 @@ import {
   type StatusPageTheme,
   type TimeFormatOption,
 } from '@statusdeck/shared';
-import { apiRequest } from '@/lib/api';
+import { ApiError, apiRequest } from '@/lib/api';
 import { formatDuration, formatPageDateTime } from '@/lib/format';
 import { getStatusStyle } from '@/lib/status-styles';
 import { cn } from '@/lib/utils';
@@ -46,15 +46,19 @@ interface IncidentDetailResponse {
 
 export function PublicIncidentDetailPage({ forcedSlug }: { forcedSlug?: string }) {
   const params = useParams<{ slug?: string; incidentId: string }>();
+  const location = useLocation();
   const slug = forcedSlug || params.slug || '';
   const incidentId = params.incidentId || '';
   const [visitorTheme, setVisitorTheme] = useState<'light' | 'dark' | null>(null);
 
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ['public-incident', slug, incidentId],
     queryFn: () =>
       apiRequest<IncidentDetailResponse>(`/api/v1/public/${slug}/incidents/${incidentId}`),
     enabled: Boolean(slug && incidentId),
+    retry: (failureCount, err) =>
+      !(err instanceof ApiError && (err.status === 401 || err.status === 404)) &&
+      failureCount < 2,
   });
 
   useEffect(() => {
@@ -81,6 +85,11 @@ export function PublicIncidentDetailPage({ forcedSlug }: { forcedSlug?: string }
         <Spinner className="h-6 w-6 text-[#05d7a0]" />
       </div>
     );
+  }
+
+  if (isError && error instanceof ApiError && error.status === 401) {
+    const next = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/login?next=${next}`} replace />;
   }
 
   if (isError || !data) {

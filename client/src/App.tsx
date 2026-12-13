@@ -1,4 +1,4 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { apiRequest } from '@/lib/api';
@@ -27,7 +27,24 @@ interface AuthMeResponse {
   user: { id: string; name: string; email: string } | null;
 }
 
+interface ResolveHostResponse {
+  customDomainSlug: string | null;
+  isPrivate?: boolean;
+  authenticated?: boolean;
+}
+
+function resolveSafeNext(raw: string | null | undefined, fallback = '/'): string {
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/login')) {
+    return fallback;
+  }
+  return trimmed;
+}
+
 function AdminAppRoutes() {
+  const [searchParams] = useSearchParams();
+  const safeNext = resolveSafeNext(searchParams.get('next'), '/');
   const { data, isLoading } = useQuery({
     queryKey: ['auth-me'],
     queryFn: () => apiRequest<AuthMeResponse>('/api/auth/me'),
@@ -62,7 +79,7 @@ function AdminAppRoutes() {
           setupRequired ? (
             <Navigate to="/setup" replace />
           ) : user ? (
-            <Navigate to="/" replace />
+            <Navigate to={safeNext} replace />
           ) : (
             <LoginPage />
           )
@@ -95,11 +112,61 @@ function AdminAppRoutes() {
   );
 }
 
+function CustomDomainRoutes({
+  customSlug,
+  isPrivate,
+  authenticated,
+}: {
+  customSlug: string;
+  isPrivate: boolean;
+  authenticated: boolean;
+}) {
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const safeNext = resolveSafeNext(searchParams.get('next'), '/');
+  const needsAuth = isPrivate && !authenticated;
+  const loginRedirectUrl = `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
+
+  if (needsAuth) {
+    return (
+      <Routes>
+        <Route
+          path="/login"
+          element={
+            <LoginPage
+              redirectTo="/"
+              privateNotice="This status page is private. Sign in with your administrator account to view it."
+            />
+          }
+        />
+        <Route path="*" element={<Navigate to={loginRedirectUrl} replace />} />
+      </Routes>
+    );
+  }
+
+  return (
+    <Routes>
+      <Route path="/login" element={<Navigate to={safeNext} replace />} />
+      <Route path="/" element={<PublicStatusPage forcedSlug={customSlug} />} />
+      <Route path="/history" element={<PublicStatusPage forcedSlug={customSlug} historyMode />} />
+      <Route
+        path="/history/:period"
+        element={<PublicStatusPage forcedSlug={customSlug} historyMode />}
+      />
+      <Route
+        path="/incidents/:incidentId"
+        element={<PublicIncidentDetailPage forcedSlug={customSlug} />}
+      />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+}
+
 export function App() {
   const { data: hostData, isLoading } = useQuery({
     queryKey: ['resolve-host'],
-    queryFn: () => apiRequest<{ customDomainSlug: string | null }>('/api/v1/public/resolve-host'),
-    staleTime: 60_000,
+    queryFn: () => apiRequest<ResolveHostResponse>('/api/v1/public/resolve-host'),
+    staleTime: 10_000,
     retry: false,
   });
 
@@ -116,19 +183,11 @@ export function App() {
   return (
     <BrowserRouter>
       {customSlug ? (
-        <Routes>
-          <Route path="/" element={<PublicStatusPage forcedSlug={customSlug} />} />
-          <Route path="/history" element={<PublicStatusPage forcedSlug={customSlug} historyMode />} />
-          <Route
-            path="/history/:period"
-            element={<PublicStatusPage forcedSlug={customSlug} historyMode />}
-          />
-          <Route
-            path="/incidents/:incidentId"
-            element={<PublicIncidentDetailPage forcedSlug={customSlug} />}
-          />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <CustomDomainRoutes
+          customSlug={customSlug}
+          isPrivate={Boolean(hostData?.isPrivate)}
+          authenticated={Boolean(hostData?.authenticated)}
+        />
       ) : (
         <AdminAppRoutes />
       )}

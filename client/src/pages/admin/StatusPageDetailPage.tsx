@@ -2,23 +2,6 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  DndContext,
-  KeyboardSensor,
-  PointerSensor,
-  closestCenter,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from '@dnd-kit/core';
-import {
-  SortableContext,
-  arrayMove,
-  sortableKeyboardCoordinates,
-  useSortable,
-  verticalListSortingStrategy,
-} from '@dnd-kit/sortable';
-import { CSS } from '@dnd-kit/utilities';
-import {
   AlertTriangle,
   ArrowLeft,
   BellRing,
@@ -29,17 +12,14 @@ import {
   ExternalLink,
   FolderPlus,
   Globe,
-  GripVertical,
   Layers,
   Palette,
-  Pencil,
   Plus,
   RefreshCw,
   Rss,
   Settings2,
   ShieldCheck,
   Sparkles,
-  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -92,6 +72,14 @@ import { Spinner } from '@/components/ui/spinner';
 import { TimezoneSelect } from '@/components/ui/timezone-select';
 import { UnsavedChangesBar } from '@/components/ui/unsaved-changes-bar';
 import { StatusPageBadgesStudio } from '@/components/admin/StatusPageBadgesStudio';
+import { MonitorLinkCombobox } from '@/components/admin/MonitorLinkCombobox';
+import {
+  StatusPageComponentsEditor,
+  flattenUnifiedAdminItems,
+  type AdminComponentRow,
+  type AdminGroupRow,
+  type UnifiedAdminItem,
+} from '@/components/admin/StatusPageComponentsEditor';
 
 interface PageDetail {
   id: string;
@@ -216,192 +204,8 @@ const UPDATE_CHANNEL_OPTIONS: MultiSelectOption[] = [
   { value: 'json', label: 'JSON Status API', group: 'Feeds & API' },
 ];
 
-interface GroupRow {
-  id: string;
-  name: string;
-  description: string | null;
-  collapsedByDefault: boolean;
-  sortOrder: number;
-}
-
-interface ComponentRow {
-  id: string;
-  groupId: string | null;
-  monitorId: string | null;
-  name: string;
-  description: string | null;
-  sortOrder: number;
-}
-
-function SortableComponentItem({
-  comp,
-  monitorName,
-  onEdit,
-  onDelete,
-}: {
-  comp: ComponentRow;
-  monitorName: string;
-  onEdit: () => void;
-  onDelete: () => void;
-}) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: comp.id,
-  });
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={{
-        transform: CSS.Transform.toString(transform),
-        transition,
-        opacity: isDragging ? 0.55 : 1,
-      }}
-      className="flex items-center justify-between gap-3 bg-[#09090b] px-3.5 py-2.5 text-sm"
-    >
-      <div className="flex min-w-0 items-center gap-2.5">
-        <button
-          type="button"
-          {...attributes}
-          {...listeners}
-          aria-label={`Drag ${comp.name}`}
-          className="flex h-6 w-6 shrink-0 cursor-grab items-center justify-center rounded text-zinc-600 transition-colors hover:text-zinc-300 active:cursor-grabbing"
-        >
-          <GripVertical className="h-4 w-4" />
-        </button>
-        <div className="min-w-0">
-          <div className="truncate text-zinc-200">{comp.name}</div>
-          <div className="truncate text-xs text-zinc-500">Monitor: {monitorName}</div>
-        </div>
-      </div>
-
-      <div className="flex shrink-0 items-center gap-1">
-        <Button variant="ghost" size="icon-sm" aria-label="Edit component" onClick={onEdit}>
-          <Pencil className="h-3.5 w-3.5" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Delete component"
-          className="text-zinc-500 hover:text-[#ef4444]"
-          onClick={onDelete}
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function SortableGroupCard({
-  group,
-  components,
-  monitorNameMap,
-  sensors,
-  onEditGroup,
-  onDeleteGroup,
-  onEditComponent,
-  onDeleteComponent,
-  onReorderComponents,
-}: {
-  group: GroupRow;
-  components: ComponentRow[];
-  monitorNameMap: Map<string, string>;
-  sensors: ReturnType<typeof useSensors>;
-  onEditGroup: () => void;
-  onDeleteGroup: () => void;
-  onEditComponent: (c: ComponentRow) => void;
-  onDeleteComponent: (c: ComponentRow) => void;
-  onReorderComponents: (ordered: ComponentRow[]) => void;
-}) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: group.id,
-  });
-
-  const handleCompDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    if (!over || active.id === over.id) return;
-    const oldIndex = components.findIndex((c) => c.id === active.id);
-    const newIndex = components.findIndex((c) => c.id === over.id);
-    if (oldIndex === -1 || newIndex === -1) return;
-    onReorderComponents(arrayMove(components, oldIndex, newIndex));
-  };
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={{
-        transform: CSS.Transform.toString(transform),
-        transition,
-        opacity: isDragging ? 0.6 : 1,
-      }}
-      className="overflow-hidden rounded-md border border-[#222226] bg-[#09090b]"
-    >
-      <div className="flex items-center justify-between border-b border-[#222226] bg-[#111113] px-3.5 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            {...attributes}
-            {...listeners}
-            aria-label={`Drag group ${group.name}`}
-            className="flex h-6 w-6 shrink-0 cursor-grab items-center justify-center rounded text-zinc-600 transition-colors hover:text-zinc-300 active:cursor-grabbing"
-          >
-            <GripVertical className="h-4 w-4" />
-          </button>
-          <span className="truncate text-sm font-medium text-zinc-100">{group.name}</span>
-          <span className="shrink-0 text-xs text-zinc-500">
-            · {components.length} component{components.length === 1 ? '' : 's'}
-          </span>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          <Button variant="ghost" size="icon-sm" aria-label="Edit group" onClick={onEditGroup}>
-            <Pencil className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Delete group"
-            className="text-zinc-500 hover:text-[#ef4444]"
-            onClick={onDeleteGroup}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      </div>
-
-      {components.length === 0 ? (
-        <div className="px-4 py-3 text-xs text-zinc-500">
-          No components inside this group yet.
-        </div>
-      ) : (
-        <DndContext
-          sensors={sensors}
-          collisionDetection={closestCenter}
-          onDragEnd={handleCompDragEnd}
-        >
-          <SortableContext
-            items={components.map((c) => c.id)}
-            strategy={verticalListSortingStrategy}
-          >
-            <div className="divide-y divide-[#222226]">
-              {components.map((c) => (
-                <SortableComponentItem
-                  key={c.id}
-                  comp={c}
-                  monitorName={
-                    c.monitorId ? (monitorNameMap.get(c.monitorId) ?? 'Linked') : 'Manual / Unlinked'
-                  }
-                  onEdit={() => onEditComponent(c)}
-                  onDelete={() => onDeleteComponent(c)}
-                />
-              ))}
-            </div>
-          </SortableContext>
-        </DndContext>
-      )}
-    </div>
-  );
-}
+type GroupRow = AdminGroupRow;
+type ComponentRow = AdminComponentRow;
 
 type StatusPageSection = 'general' | 'domain' | 'design' | 'components' | 'subscriptions' | 'badges';
 type BadgeSubMode = 'footer' | 'svg';
@@ -411,11 +215,6 @@ export function StatusPageDetailPage() {
   const id = params.id;
   const splat = (params['*'] || '').replace(/\/+$/, '');
   const queryClient = useQueryClient();
-
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
-  );
 
   const { data, isLoading } = useQuery({
     queryKey: ['status-page', id],
@@ -701,7 +500,6 @@ export function StatusPageDetailPage() {
           body: JSON.stringify({
             name: groupName.trim(),
             collapsedByDefault: groupCollapsed,
-            sortOrder: data?.groups.length ?? 0,
           }),
         });
         notify.success('Component group created');
@@ -755,10 +553,7 @@ export function StatusPageDetailPage() {
       } else {
         await apiRequest(`/api/status-pages/${id}/components`, {
           method: 'POST',
-          body: JSON.stringify({
-            ...payload,
-            sortOrder: data?.components.length ?? 0,
-          }),
+          body: JSON.stringify(payload),
         });
         notify.success('Component added');
       }
@@ -818,41 +613,40 @@ export function StatusPageDetailPage() {
     }
   };
 
-  const persistGroupOrder = async (ordered: GroupRow[]) => {
+  const handlePersistUnifiedLayout = async (
+    nextItems: UnifiedAdminItem[],
+    prevItems: UnifiedAdminItem[],
+  ) => {
     if (!id) return;
-    try {
-      await apiRequest(`/api/status-pages/${id}/reorder`, {
-        method: 'POST',
-        body: JSON.stringify({
-          groups: ordered.map((g, i) => ({ id: g.id, sortOrder: i })),
-          components: [],
-        }),
-      });
-      await queryClient.invalidateQueries({ queryKey: ['status-page', id] });
-      notify.success('Group order saved');
-    } catch (err) {
-      notify.error(err instanceof Error ? err.message : 'Failed to save order');
-    }
-  };
+    const { groups: nextGroups, components: nextComponents, payloadItems } =
+      flattenUnifiedAdminItems(nextItems);
+    const { groups: prevGroups, components: prevComponents } = flattenUnifiedAdminItems(prevItems);
 
-  const persistComponentOrder = async (ordered: ComponentRow[]) => {
-    if (!id) return;
+    // Update React Query cache synchronously for zero-teleport Optimistic UI
+    queryClient.setQueryData<{
+      statusPage: PageDetail;
+      groups: GroupRow[];
+      components: ComponentRow[];
+    }>(['status-page', id], (old) =>
+      old ? { ...old, groups: nextGroups, components: nextComponents } : old,
+    );
+
     try {
-      await apiRequest(`/api/status-pages/${id}/reorder`, {
-        method: 'POST',
-        body: JSON.stringify({
-          groups: [],
-          components: ordered.map((c, i) => ({
-            id: c.id,
-            groupId: c.groupId,
-            sortOrder: i,
-          })),
-        }),
+      await apiRequest(`/api/status-pages/${id}/components/reorder`, {
+        method: 'PUT',
+        body: JSON.stringify({ items: payloadItems }),
       });
-      await queryClient.invalidateQueries({ queryKey: ['status-page', id] });
-      notify.success('Component order saved');
     } catch (err) {
-      notify.error(err instanceof Error ? err.message : 'Failed to save order');
+      // Roll back query cache to pre-drag snapshot on API failure
+      queryClient.setQueryData<{
+        statusPage: PageDetail;
+        groups: GroupRow[];
+        components: ComponentRow[];
+      }>(['status-page', id], (old) =>
+        old ? { ...old, groups: prevGroups, components: prevComponents } : old,
+      );
+      notify.error(err instanceof Error ? err.message : 'Failed to save component order');
+      throw err;
     }
   };
 
@@ -868,7 +662,13 @@ export function StatusPageDetailPage() {
   const monitorNameMap = new Map(monitors.map((m) => [m.id, m.name]));
   const groups = data?.groups ?? [];
   const components = data?.components ?? [];
-  const ungrouped = components.filter((c) => !c.groupId);
+
+  // Monitors already linked to ANOTHER component on THIS status page
+  const usedMonitorIds = new Set<string>(
+    components
+      .filter((c) => c.monitorId && c.id !== editingComp?.id)
+      .map((c) => c.monitorId as string),
+  );
 
   const pageTabs: PageTabItem[] = [
     { to: `/status-pages/${id}/general`, label: 'General', icon: Settings2, end: true },
@@ -884,24 +684,6 @@ export function StatusPageDetailPage() {
     { to: `/status-pages/${id}/subscriptions`, label: 'Subscriptions', icon: BellRing, end: true },
     { to: `/status-pages/${id}/badges`, label: 'Badges & Widget', icon: Sparkles, end: false },
   ];
-
-  const handleGroupDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    if (!over || active.id === over.id) return;
-    const oldIdx = groups.findIndex((g) => g.id === active.id);
-    const newIdx = groups.findIndex((g) => g.id === over.id);
-    if (oldIdx === -1 || newIdx === -1) return;
-    void persistGroupOrder(arrayMove(groups, oldIdx, newIdx));
-  };
-
-  const handleUngroupedDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    if (!over || active.id === over.id) return;
-    const oldIdx = ungrouped.findIndex((c) => c.id === active.id);
-    const newIdx = ungrouped.findIndex((c) => c.id === over.id);
-    if (oldIdx === -1 || newIdx === -1) return;
-    void persistComponentOrder(arrayMove(ungrouped, oldIdx, newIdx));
-  };
 
   const rssEnabled = form.enableUpdates && form.enabledUpdateChannels.includes('rss');
   const jsonEnabled = form.enableUpdates && form.enabledUpdateChannels.includes('json');
@@ -1743,7 +1525,7 @@ export function StatusPageDetailPage() {
             <div>
               <h2 className="text-sm font-semibold text-zinc-100">Component Groups &amp; Services</h2>
               <p className="text-xs text-zinc-500">
-                Drag the 6-dot handle to reorder groups or components. Use Edit to rename or move items.
+                Drag groups or components freely to reorder, move across groups, or place standalone anywhere.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -1758,83 +1540,18 @@ export function StatusPageDetailPage() {
             </div>
           </div>
 
-          {groups.length === 0 && components.length === 0 ? (
-            <div className="py-10 text-center text-xs text-zinc-500">
-              No components linked yet. Add a group or component to display 90-day uptime bars on your public page.
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {groups.length > 0 && (
-                <DndContext
-                  sensors={sensors}
-                  collisionDetection={closestCenter}
-                  onDragEnd={handleGroupDragEnd}
-                >
-                  <SortableContext
-                    items={groups.map((g) => g.id)}
-                    strategy={verticalListSortingStrategy}
-                  >
-                    <div className="space-y-3">
-                      {groups.map((g) => (
-                        <SortableGroupCard
-                          key={g.id}
-                          group={g}
-                          components={components.filter((c) => c.groupId === g.id)}
-                          monitorNameMap={monitorNameMap}
-                          sensors={sensors}
-                          onEditGroup={() => openEditGroup(g)}
-                          onDeleteGroup={() =>
-                            openDeleteConfirm({ kind: 'group', id: g.id, name: g.name })
-                          }
-                          onEditComponent={openEditComponent}
-                          onDeleteComponent={(c) =>
-                            openDeleteConfirm({ kind: 'component', id: c.id, name: c.name })
-                          }
-                          onReorderComponents={(ordered) => void persistComponentOrder(ordered)}
-                        />
-                      ))}
-                    </div>
-                  </SortableContext>
-                </DndContext>
-              )}
-
-              {ungrouped.length > 0 && (
-                <div className="overflow-hidden rounded-md border border-[#222226] bg-[#09090b]">
-                  <div className="border-b border-[#222226] bg-[#111113] px-3.5 py-2 text-xs font-medium text-zinc-400">
-                    Standalone Components
-                  </div>
-                  <DndContext
-                    sensors={sensors}
-                    collisionDetection={closestCenter}
-                    onDragEnd={handleUngroupedDragEnd}
-                  >
-                    <SortableContext
-                      items={ungrouped.map((c) => c.id)}
-                      strategy={verticalListSortingStrategy}
-                    >
-                      <div className="divide-y divide-[#222226]">
-                        {ungrouped.map((c) => (
-                          <SortableComponentItem
-                            key={c.id}
-                            comp={c}
-                            monitorName={
-                              c.monitorId
-                                ? (monitorNameMap.get(c.monitorId) ?? 'Linked')
-                                : 'Manual / Unlinked'
-                            }
-                            onEdit={() => openEditComponent(c)}
-                            onDelete={() =>
-                              openDeleteConfirm({ kind: 'component', id: c.id, name: c.name })
-                            }
-                          />
-                        ))}
-                      </div>
-                    </SortableContext>
-                  </DndContext>
-                </div>
-              )}
-            </div>
-          )}
+          <StatusPageComponentsEditor
+            groups={groups}
+            components={components}
+            monitorNameMap={monitorNameMap}
+            onEditGroup={openEditGroup}
+            onDeleteGroup={(g) => openDeleteConfirm({ kind: 'group', id: g.id, name: g.name })}
+            onEditComponent={openEditComponent}
+            onDeleteComponent={(c) =>
+              openDeleteConfirm({ kind: 'component', id: c.id, name: c.name })
+            }
+            onPersistLayout={handlePersistUnifiedLayout}
+          />
         </div>
       )}
 
@@ -2027,28 +1744,18 @@ export function StatusPageDetailPage() {
               </div>
               <div className="space-y-1.5">
                 <Label>Link to Monitor</Label>
-                <Select
+                <MonitorLinkCombobox
+                  monitors={monitors}
                   value={compMonitorId}
-                  onValueChange={(v) => {
+                  usedMonitorIds={usedMonitorIds}
+                  onChange={(v) => {
                     setCompMonitorId(v);
-                    if (!compName && v !== 'none') {
+                    if (!compName.trim() && v !== 'none') {
                       const found = monitors.find((m) => m.id === v);
                       if (found) setCompName(found.name);
                     }
                   }}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select monitor" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">No monitor (manual)</SelectItem>
-                    {monitors.map((m) => (
-                      <SelectItem key={m.id} value={m.id}>
-                        {m.name} ({m.type.toUpperCase()})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                />
               </div>
               <div className="space-y-1.5">
                 <Label>Group (Standalone or any Group)</Label>

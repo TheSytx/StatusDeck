@@ -14,6 +14,7 @@ import {
   type PublicComponentSummary,
   type PublicIncidentSummary,
   type PublicMaintenanceSummary,
+  type PublicStatusPageItem,
   type PublicStatusPagePayload,
   type RecentNoticesDays,
   type ShortDateFormatOption,
@@ -353,8 +354,53 @@ export function mergeGroupDailyBars(
   });
 }
 
+/**
+ * Builds the unified top-level list of component groups and standalone components.
+ * Uses the unified sortOrder when group and standalone sortOrders do not collide,
+ * and falls back gracefully to groups-first for legacy pre-unified databases.
+ */
+export function buildUnifiedPublicItems(
+  groups: PublicComponentGroup[],
+  ungroupedComponents: PublicComponentSummary[],
+): PublicStatusPageItem[] {
+  const groupOrders = new Set(groups.map((g) => g.sortOrder));
+  const hasLegacyCollision =
+    groups.length > 0 &&
+    ungroupedComponents.length > 0 &&
+    ungroupedComponents.some((c) => groupOrders.has(c.sortOrder));
+
+  if (hasLegacyCollision) {
+    return [
+      ...groups.map((group) => ({ type: 'group' as const, sortOrder: group.sortOrder, group })),
+      ...ungroupedComponents.map((component) => ({
+        type: 'component' as const,
+        sortOrder: component.sortOrder,
+        component,
+      })),
+    ];
+  }
+
+  const combined: PublicStatusPageItem[] = [
+    ...groups.map((group) => ({ type: 'group' as const, sortOrder: group.sortOrder, group })),
+    ...ungroupedComponents.map((component) => ({
+      type: 'component' as const,
+      sortOrder: component.sortOrder,
+      component,
+    })),
+  ];
+
+  combined.sort((a, b) => {
+    if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+    if (a.type !== b.type) return a.type === 'group' ? -1 : 1;
+    return 0;
+  });
+
+  return combined;
+}
+
 export async function buildPublicStatusPagePayload(
   slug: string,
+  options?: { allowPrivate?: boolean },
 ): Promise<PublicStatusPagePayload | null> {
   const [page] = await db
     .select()
@@ -362,7 +408,7 @@ export async function buildPublicStatusPagePayload(
     .where(eq(statusPages.slug, slug))
     .limit(1);
 
-  if (!page || !page.isPublic) {
+  if (!page || (!page.isPublic && !options?.allowPrivate)) {
     return null;
   }
 
@@ -787,6 +833,7 @@ export async function buildPublicStatusPagePayload(
   });
 
   const ungroupedComponents = builtComponents.filter((c) => !c.groupId);
+  const items = buildUnifiedPublicItems(groups, ungroupedComponents);
   const allStatuses = builtComponents.map((c) => c.status);
 
   // Unified weighted overall uptime across all components (matches group math)
@@ -837,6 +884,7 @@ export async function buildPublicStatusPagePayload(
     overallUptime90d,
     groups,
     ungroupedComponents,
+    items,
     activeIncidents,
     recentIncidents,
     hasOlderHistory,
@@ -868,6 +916,7 @@ function getDateRangeIso(startIso: string, endIso: string): string[] {
 export async function buildPublicIncidentHistory(
   slug: string,
   range?: { start?: string; end?: string },
+  options?: { allowPrivate?: boolean },
 ): Promise<{
   incidents: PublicIncidentSummary[];
   maintenances: PublicMaintenanceSummary[];
@@ -878,6 +927,7 @@ export async function buildPublicIncidentHistory(
     overallUptime: number | null;
     groups: PublicComponentGroup[];
     ungroupedComponents: PublicComponentSummary[];
+    items: PublicStatusPageItem[];
   };
 } | null> {
   const [page] = await db
@@ -886,7 +936,7 @@ export async function buildPublicIncidentHistory(
     .where(eq(statusPages.slug, slug))
     .limit(1);
 
-  if (!page || !page.isPublic) {
+  if (!page || (!page.isPublic && !options?.allowPrivate)) {
     return null;
   }
 
@@ -1019,6 +1069,7 @@ export async function buildPublicIncidentHistory(
         overallUptime: number | null;
         groups: PublicComponentGroup[];
         ungroupedComponents: PublicComponentSummary[];
+        items: PublicStatusPageItem[];
       }
     | undefined;
 
@@ -1124,8 +1175,12 @@ export async function buildPublicIncidentHistory(
       }
     }
 
-    const sortedComponents = [...allComponents].sort((a, b) => a.sortOrder - b.sortOrder);
-    const sortedGroups = [...allGroups].sort((a, b) => a.sortOrder - b.sortOrder);
+    const sortedComponents = [...allComponents].sort(
+      (a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt,
+    );
+    const sortedGroups = [...allGroups].sort(
+      (a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt,
+    );
 
     const rangeBuiltComps: PublicComponentSummary[] = sortedComponents.map((comp) => {
       const monitor = comp.monitorId ? rangeMonitorMap.get(comp.monitorId) : undefined;
@@ -1250,6 +1305,7 @@ export async function buildPublicIncidentHistory(
     });
 
     const rangeUngrouped = rangeBuiltComps.filter((c) => !c.groupId);
+    const rangeItems = buildUnifiedPublicItems(rangeGroups, rangeUngrouped);
     const overallRangeBars = mergeGroupDailyBars(rangeDates, rangeBuiltComps).filter(
       (b) => b.date <= todayUtcIso,
     );
@@ -1260,6 +1316,7 @@ export async function buildPublicIncidentHistory(
       overallUptime: aggregateUptimeFromBars(overallRangeBars, serviceStartedDate),
       groups: rangeGroups,
       ungroupedComponents: rangeUngrouped,
+      items: rangeItems,
     };
   }
 

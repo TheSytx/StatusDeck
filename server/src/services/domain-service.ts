@@ -181,12 +181,12 @@ export async function isAllowedTlsDomain(rawDomain: string | undefined): Promise
   }
 
   const [page] = await db
-    .select({ id: statusPages.id, isPublic: statusPages.isPublic })
+    .select({ id: statusPages.id })
     .from(statusPages)
     .where(eq(statusPages.customDomain, host))
     .limit(1);
 
-  return Boolean(page && page.isPublic);
+  return Boolean(page);
 }
 
 interface CloudflareApiEnvelope<T> {

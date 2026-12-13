@@ -14,6 +14,7 @@ import {
   monitorAlertChannels,
   monitorChecks,
   monitorDailyStats,
+  monitorGroups,
   monitors,
 } from '../db/schema.js';
 import { decryptJson, encryptJson, generateId, generateToken } from '../lib/crypto.js';
@@ -165,6 +166,7 @@ async function enrichMonitors(rows: Array<typeof monitors.$inferSelect>): Promis
     return {
       id: m.id,
       name: m.name,
+      groupId: m.groupId ?? null,
       type: m.type as MonitorSummary['type'],
       url: m.url,
       method: m.method as MonitorSummary['method'],
@@ -228,6 +230,7 @@ monitorsRouter.post('/bulk', validateBody(bulkMonitorActionSchema), async (req, 
       autoIncident?: boolean;
       alertChannelIds?: string[] | null;
       intervalSeconds?: number;
+      groupId?: string | null;
     };
   };
 
@@ -285,10 +288,23 @@ monitorsRouter.post('/bulk', validateBody(bulkMonitorActionSchema), async (req, 
     const hasAutoIncident = payload?.autoIncident !== undefined;
     const hasChannels = payload?.alertChannelIds !== undefined;
     const hasInterval = payload?.intervalSeconds !== undefined;
+    const hasGroupId = payload?.groupId !== undefined;
 
-    if (!hasAutoIncident && !hasChannels && !hasInterval) {
+    if (!hasAutoIncident && !hasChannels && !hasInterval && !hasGroupId) {
       res.status(400).json({ error: 'Provide at least one field to update' });
       return;
+    }
+
+    if (typeof payload?.groupId === 'string') {
+      const [grp] = await db
+        .select({ id: monitorGroups.id })
+        .from(monitorGroups)
+        .where(eq(monitorGroups.id, payload.groupId))
+        .limit(1);
+      if (!grp) {
+        res.status(400).json({ error: 'Selected monitor group does not exist' });
+        return;
+      }
     }
 
     let skipped = 0;
@@ -297,6 +313,9 @@ monitorsRouter.post('/bulk', validateBody(bulkMonitorActionSchema), async (req, 
       const updateSet: Record<string, unknown> = { updatedAt: now };
       if (hasAutoIncident) {
         updateSet.autoIncident = payload!.autoIncident;
+      }
+      if (hasGroupId) {
+        updateSet.groupId = payload!.groupId ?? null;
       }
       if (hasInterval) {
         if (isAgentMonitor) {
@@ -379,9 +398,24 @@ monitorsRouter.post('/', validateBody(createMonitorSchema), async (req, res) => 
       : null;
   const configEncrypted = sanitizeMonitorConfig(input.config, null);
 
+  let resolvedGroupId: string | null = null;
+  if (typeof input.groupId === 'string' && input.groupId.trim().length > 0) {
+    const [grp] = await db
+      .select({ id: monitorGroups.id })
+      .from(monitorGroups)
+      .where(eq(monitorGroups.id, input.groupId.trim()))
+      .limit(1);
+    if (!grp) {
+      res.status(400).json({ error: 'Selected monitor group does not exist' });
+      return;
+    }
+    resolvedGroupId = grp.id;
+  }
+
   await db.insert(monitors).values({
     id,
     name: input.name,
+    groupId: resolvedGroupId,
     type: input.type,
     url: input.url || null,
     method: input.method || 'GET',
@@ -443,6 +477,7 @@ monitorsRouter.patch('/:id', validateBody(updateMonitorSchema), async (req, res)
 
   const directFields = [
     'name',
+    'groupId',
     'type',
     'url',
     'method',
@@ -469,6 +504,18 @@ monitorsRouter.patch('/:id', validateBody(updateMonitorSchema), async (req, res)
   for (const field of directFields) {
     if (input[field] !== undefined) {
       updateData[field] = input[field] === '' ? null : input[field];
+    }
+  }
+
+  if (typeof updateData.groupId === 'string') {
+    const [grp] = await db
+      .select({ id: monitorGroups.id })
+      .from(monitorGroups)
+      .where(eq(monitorGroups.id, updateData.groupId))
+      .limit(1);
+    if (!grp) {
+      res.status(400).json({ error: 'Selected monitor group does not exist' });
+      return;
     }
   }
 

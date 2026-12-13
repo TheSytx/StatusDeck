@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, KeyRound, Lock, Mail, ShieldCheck } from 'lucide-react';
 import { BrandLogo } from '@/components/brand-logo';
@@ -15,14 +15,47 @@ interface LoginResponse {
   user?: { id: string; name: string; email: string; totpEnabled?: boolean };
 }
 
-export function LoginPage() {
+interface LoginPageProps {
+  redirectTo?: string;
+  privateNotice?: string;
+}
+
+function resolveSafeRedirect(raw: string | null | undefined, fallback = '/'): string {
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/login')) {
+    return fallback;
+  }
+  return trimmed;
+}
+
+export function LoginPage({ redirectTo, privateNotice }: LoginPageProps = {}) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [mfaToken, setMfaToken] = useState<string | null>(null);
   const [mfaCode, setMfaCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
+
+  const targetPath = resolveSafeRedirect(searchParams.get('next') ?? redirectTo, '/');
+  const effectiveNotice =
+    privateNotice ||
+    (targetPath.startsWith('/s/')
+      ? 'This status page is private. Sign in with your administrator account to view it.'
+      : undefined);
+
+  const completeLogin = async () => {
+    await Promise.all([
+      queryClient.refetchQueries({ queryKey: ['auth-me'] }),
+      queryClient.refetchQueries({ queryKey: ['resolve-host'] }),
+      queryClient.invalidateQueries({ queryKey: ['public-status'] }),
+      queryClient.invalidateQueries({ queryKey: ['public-status-history'] }),
+      queryClient.invalidateQueries({ queryKey: ['public-incident'] }),
+    ]);
+    navigate(targetPath, { replace: true });
+  };
 
   const canSubmitCredentials = email.trim().includes('@') && password.length > 0;
   const canSubmitMfa = mfaCode.trim().length >= 6;
@@ -43,8 +76,7 @@ export function LoginPage() {
         return;
       }
 
-      await queryClient.invalidateQueries({ queryKey: ['auth-me'] });
-      navigate('/', { replace: true });
+      await completeLogin();
     } catch (err) {
       notify.error(err instanceof Error ? err.message : 'Invalid credentials');
     } finally {
@@ -64,8 +96,7 @@ export function LoginPage() {
       if (res.usedRecoveryCode) {
         notify.info('Signed in using a one-time recovery code');
       }
-      await queryClient.invalidateQueries({ queryKey: ['auth-me'] });
-      navigate('/', { replace: true });
+      await completeLogin();
     } catch (err) {
       notify.error(err instanceof Error ? err.message : 'Invalid verification code');
     } finally {
@@ -82,7 +113,7 @@ export function LoginPage() {
             <div>
               <h1 className="text-lg font-semibold text-zinc-100">Sign In</h1>
               <p className="mt-1 text-xs text-zinc-400">
-                Authenticate to access your StatusDeck control panel.
+                {effectiveNotice ?? 'Authenticate to access your StatusDeck control panel.'}
               </p>
             </div>
           ) : (

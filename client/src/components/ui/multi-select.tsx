@@ -7,6 +7,7 @@ export interface MultiSelectOption {
   value: string;
   label: string;
   group?: string;
+  hint?: string;
 }
 
 interface MultiSelectDropdownProps {
@@ -38,7 +39,9 @@ export function MultiSelectDropdown({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return options;
-    return options.filter((o) => `${o.label} ${o.group ?? ''}`.toLowerCase().includes(q));
+    return options.filter((o) =>
+      `${o.label} ${o.group ?? ''} ${o.hint ?? ''}`.toLowerCase().includes(q),
+    );
   }, [options, query]);
 
   const grouped = useMemo(() => {
@@ -141,7 +144,10 @@ export function MultiSelectDropdown({
           )}
 
           {/* Grouped option list */}
-          <div className="max-h-60 min-h-0 flex-1 overflow-y-auto p-1 dark-scrollbar">
+          <div
+            onWheel={(e) => e.stopPropagation()}
+            className="max-h-60 min-h-0 flex-1 overflow-y-auto p-1 dark-scrollbar"
+          >
             {options.length === 0 ? (
               <div className="py-5 text-center text-xs text-zinc-500">{emptyOptionsText}</div>
             ) : filtered.length === 0 ? (
@@ -174,6 +180,11 @@ export function MultiSelectDropdown({
                           {checked && <Check className="h-3 w-3 stroke-[2.5]" />}
                         </span>
                         <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                        {opt.hint && (
+                          <span className="max-w-[120px] shrink-0 truncate rounded border border-[#222226] bg-[#09090b] px-1.5 py-0.5 text-[10px] text-zinc-500">
+                            {opt.hint}
+                          </span>
+                        )}
                       </button>
                     );
                   })}

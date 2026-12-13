@@ -27,9 +27,18 @@ export function bootstrapDatabase(): void {
       updated_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS monitor_groups (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_monitor_groups_sort ON monitor_groups(sort_order, created_at);
+
     CREATE TABLE IF NOT EXISTS monitors (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
+      group_id TEXT REFERENCES monitor_groups(id) ON DELETE SET NULL,
       type TEXT NOT NULL,
       url TEXT,
       method TEXT DEFAULT 'GET',
@@ -313,7 +322,7 @@ export function bootstrapDatabase(): void {
     }
   }
 
-  // Safe additive migrations for monitors (extended protocol configs)
+  // Safe additive migrations for monitors (extended protocol configs & monitor groups)
   const monCols = sqlite
     .prepare(`PRAGMA table_info(monitors)`)
     .all() as Array<{ name: string }>;
@@ -321,4 +330,10 @@ export function bootstrapDatabase(): void {
   if (!existingMonCols.has('config_encrypted')) {
     sqlite.exec(`ALTER TABLE monitors ADD COLUMN config_encrypted TEXT;`);
   }
+  if (!existingMonCols.has('group_id')) {
+    sqlite.exec(
+      `ALTER TABLE monitors ADD COLUMN group_id TEXT REFERENCES monitor_groups(id) ON DELETE SET NULL;`,
+    );
+  }
+  sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_monitors_group ON monitors(group_id);`);
 }

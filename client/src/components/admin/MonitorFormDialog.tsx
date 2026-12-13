@@ -2,7 +2,13 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
-import type { DnsRecordType, HttpMethod, MonitorSummary, MonitorType } from '@statusdeck/shared';
+import type {
+  DnsRecordType,
+  HttpMethod,
+  MonitorGroup,
+  MonitorSummary,
+  MonitorType,
+} from '@statusdeck/shared';
 import { apiRequest } from '@/lib/api';
 import { notify } from '@/lib/toast';
 import { Button } from '@/components/ui/button';
@@ -53,6 +59,7 @@ export function MonitorFormDialog({
 }: MonitorFormDialogProps) {
   const queryClient = useQueryClient();
   const [name, setName] = useState('');
+  const [groupId, setGroupId] = useState<string>('none');
   const [type, setType] = useState<MonitorType>('http');
   const [url, setUrl] = useState('');
   const [method, setMethod] = useState<HttpMethod>('GET');
@@ -102,11 +109,20 @@ export function MonitorFormDialog({
     enabled: open,
   });
 
+  const { data: groupsData } = useQuery({
+    queryKey: ['monitor-groups'],
+    queryFn: () => apiRequest<{ groups: MonitorGroup[] }>('/api/monitor-groups'),
+    enabled: open,
+  });
+
+  const monitorGroups = groupsData?.groups ?? [];
+
   useEffect(() => {
     if (!open) return;
     if (editMonitor) {
       const cfg = editMonitor.config ?? null;
       setName(editMonitor.name);
+      setGroupId(editMonitor.groupId ?? 'none');
       setType(editMonitor.type);
       setUrl(editMonitor.url ?? '');
       setMethod(editMonitor.method ?? 'GET');
@@ -148,6 +164,7 @@ export function MonitorFormDialog({
       setSelectedChannels(editMonitor.alertChannelIds || []);
     } else {
       setName('');
+      setGroupId('none');
       setType('http');
       setUrl('');
       setMethod('GET');
@@ -259,14 +276,17 @@ export function MonitorFormDialog({
     setSubmitting(true);
     try {
       const isAgentMonitor = type === 'agent_docker' || type === 'agent_systemd';
+      const resolvedGroupId = groupId === 'none' ? null : groupId;
       const payload: Record<string, unknown> = isAgentMonitor
         ? {
             name: name.trim(),
+            groupId: resolvedGroupId,
             autoIncident,
             alertChannelIds: selectedChannels,
           }
         : {
             name: name.trim(),
+            groupId: resolvedGroupId,
             type,
             intervalSeconds: Number(intervalSeconds) || 60,
             timeoutMs: Number(timeoutMs) || 10000,
@@ -445,6 +465,24 @@ export function MonitorFormDialog({
                   </Select>
                 )}
               </div>
+            </div>
+
+            {/* Optional Monitor Group */}
+            <div className="space-y-1.5">
+              <Label>Group (optional)</Label>
+              <Select value={groupId} onValueChange={setGroupId}>
+                <SelectTrigger>
+                  <SelectValue placeholder="No group" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">No group</SelectItem>
+                  {monitorGroups.map((g) => (
+                    <SelectItem key={g.id} value={g.id}>
+                      {g.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
 
             {isAgentType && (() => {

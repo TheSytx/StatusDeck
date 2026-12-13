@@ -12,6 +12,7 @@ import {
   subscribers,
 } from '../db/schema.js';
 import { generateId, generateToken } from '../lib/crypto.js';
+import { optionalAuth } from '../middleware/auth.js';
 import { extractRequestHost } from '../middleware/custom-domain.js';
 import { validateBody } from '../middleware/validate.js';
 import {
@@ -22,51 +23,108 @@ import {
 
 export const publicApiRouter = Router();
 
-// Resolve custom domain for current request host
-publicApiRouter.get('/resolve-host', (req, res) => {
+// Resolve custom domain for current request host (supports both public & admin-only private pages)
+publicApiRouter.get('/resolve-host', optionalAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     customDomainSlug: req.customDomainSlug ?? null,
+    isPrivate: req.customDomainSlug ? req.customDomainIsPublic === false : false,
+    authenticated: Boolean(req.user),
   });
 });
 
-// Public JSON summary API (always enabled for React Public Status Page)
-publicApiRouter.get('/:slug/summary', async (req, res) => {
-  const payload = await buildPublicStatusPagePayload(req.params.slug);
+async function checkPageVisibilityAccess(
+  slug: string,
+  isAuthenticated: boolean,
+): Promise<{ status: 'ok'; isPublic: boolean } | { status: 'not_found' } | { status: 'auth_required' }> {
+  const [page] = await db
+    .select({ id: statusPages.id, isPublic: statusPages.isPublic })
+    .from(statusPages)
+    .where(eq(statusPages.slug, slug))
+    .limit(1);
+
+  if (!page) return { status: 'not_found' };
+  if (!page.isPublic && !isAuthenticated) return { status: 'auth_required' };
+  return { status: 'ok', isPublic: Boolean(page.isPublic) };
+}
+
+// Public JSON summary API (always enabled for React Public Status Page; admin-only when page is Private)
+publicApiRouter.get('/:slug/summary', optionalAuth, async (req, res) => {
+  const access = await checkPageVisibilityAccess(req.params.slug, Boolean(req.user));
+  if (access.status === 'not_found') {
+    res.status(404).json({ error: 'Status page not found' });
+    return;
+  }
+  if (access.status === 'auth_required') {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(401).json({ error: 'Authentication required', private: true });
+    return;
+  }
+
+  const payload = await buildPublicStatusPagePayload(req.params.slug, {
+    allowPrivate: Boolean(req.user),
+  });
   if (!payload) {
     res.status(404).json({ error: 'Status page not found' });
     return;
   }
-  res.setHeader('Cache-Control', 'public, max-age=10');
+  res.setHeader(
+    'Cache-Control',
+    access.isPublic ? 'public, max-age=10' : 'private, no-store',
+  );
   res.json(payload);
 });
 
 // Public Incident + Maintenance + Range Uptime History API
-publicApiRouter.get('/:slug/history', async (req, res) => {
+publicApiRouter.get('/:slug/history', optionalAuth, async (req, res) => {
+  const access = await checkPageVisibilityAccess(req.params.slug, Boolean(req.user));
+  if (access.status === 'not_found') {
+    res.status(404).json({ error: 'Status page not found' });
+    return;
+  }
+  if (access.status === 'auth_required') {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(401).json({ error: 'Authentication required', private: true });
+    return;
+  }
+
   const start = typeof req.query.start === 'string' ? req.query.start.trim() : undefined;
   const end = typeof req.query.end === 'string' ? req.query.end.trim() : undefined;
   const result = await buildPublicIncidentHistory(
     req.params.slug,
     start && end ? { start, end } : undefined,
+    { allowPrivate: Boolean(req.user) },
   );
   if (!result) {
     res.status(404).json({ error: 'Status page not found' });
     return;
   }
-  res.setHeader('Cache-Control', 'public, max-age=15');
+  res.setHeader(
+    'Cache-Control',
+    access.isPublic ? 'public, max-age=15' : 'private, no-store',
+  );
   res.json(result);
 });
 
 // Public Incident Detail endpoint
-publicApiRouter.get('/:slug/incidents/:incidentId', async (req, res) => {
+publicApiRouter.get('/:slug/incidents/:incidentId', optionalAuth, async (req, res) => {
   const [page] = await db
     .select()
     .from(statusPages)
     .where(eq(statusPages.slug, req.params.slug))
     .limit(1);
 
-  if (!page || !page.isPublic) {
+  if (!page) {
     res.status(404).json({ error: 'Status page not found' });
     return;
+  }
+  if (!page.isPublic && !req.user) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(401).json({ error: 'Authentication required', private: true });
+    return;
+  }
+  if (!page.isPublic) {
+    res.setHeader('Cache-Control', 'private, no-store');
   }
 
   const [incident] = await db

@@ -116,9 +116,17 @@ export interface MonitorConfigPublic {
   hasConnectionString?: boolean;
 }
 
+export interface MonitorGroup {
+  id: string;
+  name: string;
+  sortOrder: number;
+  createdAt: number;
+}
+
 export interface MonitorSummary {
   id: string;
   name: string;
+  groupId: string | null;
   type: MonitorType;
   url: string | null;
   method: HttpMethod | null;
@@ -183,6 +191,10 @@ export interface PublicComponentGroup {
   dailyBars: DailyStatBar[];
   components: PublicComponentSummary[];
 }
+
+export type PublicStatusPageItem =
+  | { type: 'group'; sortOrder: number; group: PublicComponentGroup }
+  | { type: 'component'; sortOrder: number; component: PublicComponentSummary };
 
 export interface PublicIncidentUpdate {
   id: string;
@@ -252,6 +264,7 @@ export interface PublicStatusPagePayload {
   overallUptime90d: number | null;
   groups: PublicComponentGroup[];
   ungroupedComponents: PublicComponentSummary[];
+  items?: PublicStatusPageItem[];
   activeIncidents: PublicIncidentSummary[];
   recentIncidents: PublicIncidentSummary[];
   hasOlderHistory: boolean;

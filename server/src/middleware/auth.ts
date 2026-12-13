@@ -18,6 +18,7 @@ declare global {
     interface Request {
       user?: AuthenticatedUser;
       customDomainSlug?: string;
+      customDomainIsPublic?: boolean;
     }
   }
 }

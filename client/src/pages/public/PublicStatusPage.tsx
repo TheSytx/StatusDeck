@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle,
@@ -25,9 +25,10 @@ import {
   type PublicComponentSummary,
   type PublicIncidentSummary,
   type PublicMaintenanceSummary,
+  type PublicStatusPageItem,
   type PublicStatusPagePayload,
 } from '@statusdeck/shared';
-import { apiRequest } from '@/lib/api';
+import { ApiError, apiRequest } from '@/lib/api';
 import {
   formatCustomDate,
   formatDuration,
@@ -151,7 +152,45 @@ interface PublicHistoryResponse {
     overallUptime: number | null;
     groups: PublicComponentGroup[];
     ungroupedComponents: PublicComponentSummary[];
+    items?: PublicStatusPageItem[];
   };
+}
+
+type RenderSegment =
+  | { type: 'group'; group: PublicComponentGroup }
+  | { type: 'standalone_run'; components: PublicComponentSummary[] };
+
+function resolveUnifiedPublicItems(
+  groups: PublicComponentGroup[],
+  ungroupedComponents: PublicComponentSummary[],
+  items?: PublicStatusPageItem[],
+): PublicStatusPageItem[] {
+  if (items && items.length > 0) return items;
+  return [
+    ...groups.map((group) => ({ type: 'group' as const, sortOrder: group.sortOrder, group })),
+    ...ungroupedComponents.map((component) => ({
+      type: 'component' as const,
+      sortOrder: component.sortOrder,
+      component,
+    })),
+  ];
+}
+
+function buildRenderSegments(items: PublicStatusPageItem[]): RenderSegment[] {
+  const segments: RenderSegment[] = [];
+  for (const item of items) {
+    if (item.type === 'group') {
+      segments.push({ type: 'group', group: item.group });
+    } else {
+      const prev = segments[segments.length - 1];
+      if (prev && prev.type === 'standalone_run') {
+        prev.components.push(item.component);
+      } else {
+        segments.push({ type: 'standalone_run', components: [item.component] });
+      }
+    }
+  }
+  return segments;
 }
 
 function fetchPublicHistoryRange(slug: string, startIso: string, endIso: string) {
@@ -168,6 +207,7 @@ export function PublicStatusPage({
   historyMode?: boolean;
 }) {
   const params = useParams<{ slug?: string; period?: string }>();
+  const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const slug = forcedSlug || params.slug || '';
@@ -184,11 +224,14 @@ export function PublicStatusPage({
     });
   }, []);
 
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ['public-status', slug],
     queryFn: () => apiRequest<PublicStatusPagePayload>(`/api/v1/public/${slug}/summary`),
     enabled: Boolean(slug),
     refetchInterval: 30_000,
+    retry: (failureCount, err) =>
+      !(err instanceof ApiError && (err.status === 401 || err.status === 404)) &&
+      failureCount < 2,
   });
 
   const historyWindow = useMemo(
@@ -358,6 +401,11 @@ export function PublicStatusPage({
         <Spinner className="h-6 w-6 text-[#05d7a0]" />
       </div>
     );
+  }
+
+  if (isError && error instanceof ApiError && error.status === 401) {
+    const next = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/login?next=${next}`} replace />;
   }
 
   if (isError || !data) {
@@ -599,114 +647,123 @@ export function PublicStatusPage({
               </section>
             )}
 
-            {/* Collapsible Component Groups + Standalone Components */}
+            {/* Collapsible Component Groups + Standalone Components (exact unified top-level order) */}
             <section className={cn('overflow-visible', isFree ? 'space-y-6' : 'space-y-3')}>
-              {data.groups.map((group) => (
-                <CollapsibleComponentGroup
-                  key={group.id}
-                  group={group}
-                  isLight={isLight}
-                  locale={page.language}
-                  brandColor={page.brandColor}
-                  showUptime={page.showUptimePercentage}
-                  uptimeDecimals={page.uptimeDecimals}
-                  dateFormat={page.dateFormat}
-                  timeFormat={page.timeFormat}
-                  serviceStartedDate={page.serviceStartedDate}
-                  incidentLinkPrefix={incidentLinkPrefix}
-                  layoutStyle={layoutStyle}
-                  showAxisLabels={!isFree}
-                />
-              ))}
+              {buildRenderSegments(
+                resolveUnifiedPublicItems(data.groups, data.ungroupedComponents, data.items),
+              ).map((segment, segIdx) => {
+                if (segment.type === 'group') {
+                  const group = segment.group;
+                  return (
+                    <CollapsibleComponentGroup
+                      key={group.id}
+                      group={group}
+                      isLight={isLight}
+                      locale={page.language}
+                      brandColor={page.brandColor}
+                      showUptime={page.showUptimePercentage}
+                      uptimeDecimals={page.uptimeDecimals}
+                      dateFormat={page.dateFormat}
+                      timeFormat={page.timeFormat}
+                      serviceStartedDate={page.serviceStartedDate}
+                      incidentLinkPrefix={incidentLinkPrefix}
+                      layoutStyle={layoutStyle}
+                      showAxisLabels={!isFree}
+                    />
+                  );
+                }
 
-              {data.ungroupedComponents.length > 0 && (
-                <div
-                  className={cn(
-                    'relative overflow-visible',
-                    activeStandaloneId !== null ? 'z-40' : 'z-0',
-                    isFree
-                      ? 'space-y-6'
-                      : cn(
-                          'divide-y rounded-xl border',
-                          isLight
-                            ? 'divide-zinc-100 border-zinc-200 bg-white'
-                            : 'divide-[#222226] border-[#222226] bg-[#111113]',
-                        ),
-                  )}
-                >
-                  {data.ungroupedComponents.map((comp) => {
-                    const st = getStatusStyle(comp.status);
-                    const isDefaultBrand =
-                      !page.brandColor || page.brandColor.toLowerCase() === '#05d7a0';
-                    const statusColor =
-                      comp.status === 'up'
-                        ? isLight && isDefaultBrand
-                          ? '#00a884'
-                          : page.brandColor || st.hex
-                        : st.hex;
-                    const uptimeEmeraldClass = isLight ? 'text-[#00a884]' : 'text-[#05d7a0]';
-                    const isRowActive = activeStandaloneId === comp.id;
+                const runHasActive = segment.components.some((c) => c.id === activeStandaloneId);
+                return (
+                  <div
+                    key={`standalone-run-${segment.components[0]?.id ?? segIdx}`}
+                    className={cn(
+                      'relative overflow-visible',
+                      runHasActive ? 'z-40' : 'z-0',
+                      isFree
+                        ? 'space-y-6'
+                        : cn(
+                            'divide-y rounded-xl border',
+                            isLight
+                              ? 'divide-zinc-100 border-zinc-200 bg-white'
+                              : 'divide-[#222226] border-[#222226] bg-[#111113]',
+                          ),
+                    )}
+                  >
+                    {segment.components.map((comp) => {
+                      const st = getStatusStyle(comp.status);
+                      const isDefaultBrand =
+                        !page.brandColor || page.brandColor.toLowerCase() === '#05d7a0';
+                      const statusColor =
+                        comp.status === 'up'
+                          ? isLight && isDefaultBrand
+                            ? '#00a884'
+                            : page.brandColor || st.hex
+                          : st.hex;
+                      const uptimeEmeraldClass = isLight ? 'text-[#00a884]' : 'text-[#05d7a0]';
+                      const isRowActive = activeStandaloneId === comp.id;
 
-                    return (
-                      <div
-                        key={comp.id}
-                        className={cn(
-                          'relative space-y-2.5 overflow-visible',
-                          !isFree && 'px-5 py-4',
-                          isRowActive ? 'z-30' : 'z-0',
-                        )}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <div className="text-sm font-semibold">{comp.name}</div>
-                            {comp.description && (
-                              <div className="text-xs text-zinc-500">{comp.description}</div>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-3">
-                            {page.showUptimePercentage && (
-                              <span
-                                className={cn(
-                                  'font-mono text-xs font-medium',
-                                  comp.uptime90d !== null ? uptimeEmeraldClass : 'text-zinc-500',
-                                )}
-                              >
-                                {comp.uptime90d !== null
-                                  ? `${formatUptime(comp.uptime90d, page.uptimeDecimals, dict.uptime.noData)} ${dict.uptime.uptimeLabel}`
-                                  : dict.uptime.noData}
-                              </span>
-                            )}
-                            {(!isFree || comp.status !== 'up') && (
-                              <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                      return (
+                        <div
+                          key={comp.id}
+                          className={cn(
+                            'relative space-y-2.5 overflow-visible',
+                            !isFree && 'px-5 py-4',
+                            isRowActive ? 'z-30' : 'z-0',
+                          )}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="text-sm font-semibold">{comp.name}</div>
+                              {comp.description && (
+                                <div className="text-xs text-zinc-500">{comp.description}</div>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-3">
+                              {page.showUptimePercentage && (
                                 <span
-                                  className="h-2 w-2 rounded-full"
-                                  style={{ backgroundColor: statusColor }}
-                                />
-                                <span style={{ color: statusColor }}>
-                                  {dict.componentStatus[comp.status]}
+                                  className={cn(
+                                    'font-mono text-xs font-medium',
+                                    comp.uptime90d !== null ? uptimeEmeraldClass : 'text-zinc-500',
+                                  )}
+                                >
+                                  {comp.uptime90d !== null
+                                    ? `${formatUptime(comp.uptime90d, page.uptimeDecimals, dict.uptime.noData)} ${dict.uptime.uptimeLabel}`
+                                    : dict.uptime.noData}
                                 </span>
-                              </span>
-                            )}
+                              )}
+                              {(!isFree || comp.status !== 'up') && (
+                                <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                                  <span
+                                    className="h-2 w-2 rounded-full"
+                                    style={{ backgroundColor: statusColor }}
+                                  />
+                                  <span style={{ color: statusColor }}>
+                                    {dict.componentStatus[comp.status]}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
                           </div>
+                          <UptimeBar90d
+                            bars={comp.dailyBars}
+                            theme={isLight ? 'light' : 'dark'}
+                            locale={page.language}
+                            accentColor={page.brandColor}
+                            showAxisLabels={!isFree}
+                            incidentLinkPrefix={incidentLinkPrefix}
+                            uptimeDecimals={page.uptimeDecimals}
+                            dateFormat={page.dateFormat}
+                            timeFormat={page.timeFormat}
+                            serviceStartedDate={page.serviceStartedDate}
+                            onActiveChange={(active) => handleStandaloneActive(comp.id, active)}
+                          />
                         </div>
-                        <UptimeBar90d
-                          bars={comp.dailyBars}
-                          theme={isLight ? 'light' : 'dark'}
-                          locale={page.language}
-                          accentColor={page.brandColor}
-                          showAxisLabels={!isFree}
-                          incidentLinkPrefix={incidentLinkPrefix}
-                          uptimeDecimals={page.uptimeDecimals}
-                          dateFormat={page.dateFormat}
-                          timeFormat={page.timeFormat}
-                          serviceStartedDate={page.serviceStartedDate}
-                          onActiveChange={(active) => handleStandaloneActive(comp.id, active)}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                      );
+                    })}
+                  </div>
+                );
+              })}
 
               {(data.groups.length > 0 || data.ungroupedComponents.length > 0) && (
                 <Link
@@ -876,108 +933,126 @@ export function PublicStatusPage({
             </div>
           )}
 
-          {/* 3-Month Historical Uptime Bars for selected window (stable keys = zero remount/jump) */}
+          {/* 3-Month Historical Uptime Bars for selected window (exact unified top-level order) */}
           {showHistory &&
             historyData?.uptimeRange &&
             (historyData.uptimeRange.groups.length > 0 ||
               historyData.uptimeRange.ungroupedComponents.length > 0) && (
               <div className={cn('overflow-visible pt-1', isFree ? 'space-y-6' : 'space-y-3')}>
-                {historyData.uptimeRange.groups.map((group) => (
-                  <CollapsibleComponentGroup
-                    key={`hist-group-${group.id}`}
-                    group={group}
-                    isLight={isLight}
-                    locale={page.language}
-                    brandColor={page.brandColor}
-                    showUptime={page.showUptimePercentage}
-                    uptimeDecimals={page.uptimeDecimals}
-                    dateFormat={page.dateFormat}
-                    timeFormat={page.timeFormat}
-                    serviceStartedDate={page.serviceStartedDate}
-                    incidentLinkPrefix={incidentLinkPrefix}
-                    layoutStyle={layoutStyle}
-                    showAxisLabels={false}
-                  />
-                ))}
+                {buildRenderSegments(
+                  resolveUnifiedPublicItems(
+                    historyData.uptimeRange.groups,
+                    historyData.uptimeRange.ungroupedComponents,
+                    historyData.uptimeRange.items,
+                  ),
+                ).map((segment, segIdx) => {
+                  if (segment.type === 'group') {
+                    const group = segment.group;
+                    return (
+                      <CollapsibleComponentGroup
+                        key={`hist-group-${group.id}`}
+                        group={group}
+                        isLight={isLight}
+                        locale={page.language}
+                        brandColor={page.brandColor}
+                        showUptime={page.showUptimePercentage}
+                        uptimeDecimals={page.uptimeDecimals}
+                        dateFormat={page.dateFormat}
+                        timeFormat={page.timeFormat}
+                        serviceStartedDate={page.serviceStartedDate}
+                        incidentLinkPrefix={incidentLinkPrefix}
+                        layoutStyle={layoutStyle}
+                        showAxisLabels={false}
+                      />
+                    );
+                  }
 
-                {historyData.uptimeRange.ungroupedComponents.length > 0 && (
-                  <div
-                    className={cn(
-                      'relative overflow-visible',
-                      isFree
-                        ? 'space-y-6'
-                        : cn(
-                            'divide-y rounded-xl border',
-                            isLight
-                              ? 'divide-zinc-100 border-zinc-200 bg-white'
-                              : 'divide-[#222226] border-[#222226] bg-[#111113]',
-                          ),
-                    )}
-                  >
-                    {historyData.uptimeRange.ungroupedComponents.map((comp) => {
-                      const st = getStatusStyle(comp.status);
-                      const isDefaultBrand =
-                        !page.brandColor || page.brandColor.toLowerCase() === '#05d7a0';
-                      const statusColor =
-                        comp.status === 'up'
-                          ? isLight && isDefaultBrand
-                            ? '#00a884'
-                            : page.brandColor || st.hex
-                          : st.hex;
-                      const uptimeEmeraldClass = isLight ? 'text-[#00a884]' : 'text-[#05d7a0]';
-                      return (
-                        <div
-                          key={`hist-comp-${comp.id}`}
-                          className={cn(
-                            'relative space-y-2.5 overflow-visible',
-                            !isFree && 'px-5 py-4',
-                          )}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="text-sm font-semibold">{comp.name}</div>
-                            <div className="flex items-center gap-3">
-                              {page.showUptimePercentage && (
-                                <span
-                                  className={cn(
-                                    'font-mono text-xs font-medium',
-                                    comp.uptime90d !== null ? uptimeEmeraldClass : 'text-zinc-500',
-                                  )}
-                                >
-                                  {comp.uptime90d !== null
-                                    ? `${formatUptime(comp.uptime90d, page.uptimeDecimals, dict.uptime.noData)} ${dict.uptime.uptimeLabel}`
-                                    : dict.uptime.noData}
-                                </span>
-                              )}
-                              {(!isFree || comp.status !== 'up') && (
-                                <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                  return (
+                    <div
+                      key={`hist-standalone-run-${segment.components[0]?.id ?? segIdx}`}
+                      className={cn(
+                        'relative overflow-visible',
+                        isFree
+                          ? 'space-y-6'
+                          : cn(
+                              'divide-y rounded-xl border',
+                              isLight
+                                ? 'divide-zinc-100 border-zinc-200 bg-white'
+                                : 'divide-[#222226] border-[#222226] bg-[#111113]',
+                            ),
+                      )}
+                    >
+                      {segment.components.map((comp) => {
+                        const st = getStatusStyle(comp.status);
+                        const isDefaultBrand =
+                          !page.brandColor || page.brandColor.toLowerCase() === '#05d7a0';
+                        const statusColor =
+                          comp.status === 'up'
+                            ? isLight && isDefaultBrand
+                              ? '#00a884'
+                              : page.brandColor || st.hex
+                            : st.hex;
+                        const uptimeEmeraldClass = isLight ? 'text-[#00a884]' : 'text-[#05d7a0]';
+                        return (
+                          <div
+                            key={`hist-comp-${comp.id}`}
+                            className={cn(
+                              'relative space-y-2.5 overflow-visible',
+                              !isFree && 'px-5 py-4',
+                            )}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="text-sm font-semibold">{comp.name}</div>
+                              <div className="flex items-center gap-3">
+                                {page.showUptimePercentage && (
                                   <span
-                                    className="h-2 w-2 rounded-full"
-                                    style={{ backgroundColor: statusColor }}
-                                  />
-                                  <span style={{ color: comp.status === 'pending' ? '#71717a' : statusColor }}>
-                                    {dict.componentStatus[comp.status]}
+                                    className={cn(
+                                      'font-mono text-xs font-medium',
+                                      comp.uptime90d !== null
+                                        ? uptimeEmeraldClass
+                                        : 'text-zinc-500',
+                                    )}
+                                  >
+                                    {comp.uptime90d !== null
+                                      ? `${formatUptime(comp.uptime90d, page.uptimeDecimals, dict.uptime.noData)} ${dict.uptime.uptimeLabel}`
+                                      : dict.uptime.noData}
                                   </span>
-                                </span>
-                              )}
+                                )}
+                                {(!isFree || comp.status !== 'up') && (
+                                  <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                                    <span
+                                      className="h-2 w-2 rounded-full"
+                                      style={{ backgroundColor: statusColor }}
+                                    />
+                                    <span
+                                      style={{
+                                        color: comp.status === 'pending' ? '#71717a' : statusColor,
+                                      }}
+                                    >
+                                      {dict.componentStatus[comp.status]}
+                                    </span>
+                                  </span>
+                                )}
+                              </div>
                             </div>
+                            <UptimeBar90d
+                              bars={comp.dailyBars}
+                              theme={isLight ? 'light' : 'dark'}
+                              locale={page.language}
+                              accentColor={page.brandColor}
+                              showAxisLabels={false}
+                              incidentLinkPrefix={incidentLinkPrefix}
+                              uptimeDecimals={page.uptimeDecimals}
+                              dateFormat={page.dateFormat}
+                              timeFormat={page.timeFormat}
+                              serviceStartedDate={page.serviceStartedDate}
+                            />
                           </div>
-                          <UptimeBar90d
-                            bars={comp.dailyBars}
-                            theme={isLight ? 'light' : 'dark'}
-                            locale={page.language}
-                            accentColor={page.brandColor}
-                            showAxisLabels={false}
-                            incidentLinkPrefix={incidentLinkPrefix}
-                            uptimeDecimals={page.uptimeDecimals}
-                            dateFormat={page.dateFormat}
-                            timeFormat={page.timeFormat}
-                            serviceStartedDate={page.serviceStartedDate}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                        );
+                      })}
+                    </div>
+                  );
+                })}
               </div>
             )}
 

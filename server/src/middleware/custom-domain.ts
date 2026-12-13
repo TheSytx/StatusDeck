@@ -4,7 +4,12 @@ import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { statusPages } from '../db/schema.js';
 
-const domainCache = new LRUCache<string, string>({
+interface CachedHostTarget {
+  slug: string;
+  isPublic: boolean;
+}
+
+const domainCache = new LRUCache<string, CachedHostTarget | ''>({
   max: 200,
   ttl: 30_000,
 });
@@ -20,14 +25,14 @@ export function extractRequestHost(req: Request): string {
   return rawHost.trim().toLowerCase().replace(/:\d+$/, '');
 }
 
-export async function resolveSlugByHost(host: string): Promise<string | null> {
+export async function resolveHostTarget(host: string): Promise<CachedHostTarget | null> {
   if (!host || host === 'localhost' || host === '127.0.0.1') {
     return null;
   }
 
   const cached = domainCache.get(host);
   if (cached !== undefined) {
-    return cached || null;
+    return cached === '' ? null : cached;
   }
 
   const [page] = await db
@@ -36,13 +41,19 @@ export async function resolveSlugByHost(host: string): Promise<string | null> {
     .where(eq(statusPages.customDomain, host))
     .limit(1);
 
-  if (page && page.isPublic) {
-    domainCache.set(host, page.slug);
-    return page.slug;
+  if (page) {
+    const entry: CachedHostTarget = { slug: page.slug, isPublic: Boolean(page.isPublic) };
+    domainCache.set(host, entry);
+    return entry;
   }
 
   domainCache.set(host, '');
   return null;
+}
+
+export async function resolveSlugByHost(host: string): Promise<string | null> {
+  const target = await resolveHostTarget(host);
+  return target?.slug ?? null;
 }
 
 export async function customDomainMiddleware(
@@ -52,9 +63,10 @@ export async function customDomainMiddleware(
 ): Promise<void> {
   try {
     const host = extractRequestHost(req);
-    const slug = await resolveSlugByHost(host);
-    if (slug) {
-      req.customDomainSlug = slug;
+    const target = await resolveHostTarget(host);
+    if (target) {
+      req.customDomainSlug = target.slug;
+      req.customDomainIsPublic = target.isPublic;
     }
   } catch {
     // non-fatal
