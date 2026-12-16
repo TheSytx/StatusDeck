@@ -1,8 +1,9 @@
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { Loader2 } from 'lucide-react';
 import { Toaster } from 'sonner';
 import { apiRequest } from '@/lib/api';
-import { Spinner } from '@/components/ui/spinner';
+import { BrandLogoMark } from '@/components/brand-logo';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { SetupPage } from '@/pages/auth/SetupPage';
 import { LoginPage } from '@/pages/auth/LoginPage';
@@ -42,6 +43,20 @@ function resolveSafeNext(raw: string | null | undefined, fallback = '/'): string
   return trimmed;
 }
 
+function AppSplashLoader() {
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[#09090b]">
+      <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#222226] bg-[#141417]">
+        <BrandLogoMark className="h-7 w-7" />
+      </div>
+      <div className="flex items-center gap-2 text-xs text-zinc-400">
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#05d7a0]" />
+        <span>Starting StatusDeck...</span>
+      </div>
+    </div>
+  );
+}
+
 function AdminAppRoutes() {
   const [searchParams] = useSearchParams();
   const safeNext = resolveSafeNext(searchParams.get('next'), '/');
@@ -52,11 +67,7 @@ function AdminAppRoutes() {
   });
 
   if (isLoading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#09090b]">
-        <Spinner className="h-6 w-6 text-[#05d7a0]" />
-      </div>
-    );
+    return <AppSplashLoader />;
   }
 
   const setupRequired = data?.setupRequired ?? false;
@@ -171,11 +182,7 @@ export function App() {
   });
 
   if (isLoading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#09090b]">
-        <Spinner className="h-6 w-6 text-[#05d7a0]" />
-      </div>
-    );
+    return <AppSplashLoader />;
   }
 
   const customSlug = hostData?.customDomainSlug;
